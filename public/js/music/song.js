@@ -453,12 +453,15 @@ export function songView(app) {
   const recBtn = h('button', { class: 'btn ms-rec', type: 'button', onclick: () => (rec ? stopRecording() : startRecording()), title: 'Record your voice (R)' }, L('record', 'Record'));
   const timeOut = h('span', { class: 'ms-time' });
   const tbtn = (label, title, onclick, cls = 'btn small') => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick }, label);
-  const toggle = (key, label, title) => {
-    const c = h('input', { type: 'checkbox' });
-    c.checked = Boolean(app.settings[key]);
-    c.addEventListener('change', () => { app.set({ [key]: c.checked }); if (live && !rec) play(now()); });
-    app.onChange((p) => { if (key in p) c.checked = Boolean(app.settings[key]); });
-    return h('label', { class: 'check', title }, c, label);
+  // clear on/off switches: the label says what it is AND whether it's on
+  const toggle = (key, iconName, label, title) => {
+    const state = h('b', { class: 'ms-switch-state' });
+    const b = h('button', { type: 'button', class: 'ms-switch', title, 'aria-label': label }, ic(iconName), h('span', {}, label), state);
+    const show = () => { const on = Boolean(app.settings[key]); state.textContent = on ? 'On' : 'Off'; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
+    b.addEventListener('click', () => { app.set({ [key]: !app.settings[key] }); if (live && !rec) play(now()); });
+    app.onChange((p) => { if (key in p) show(); });
+    show();
+    return b;
   };
   const zoomTo = (z) => {
     const t = live ? now() : pos;
@@ -473,8 +476,8 @@ export function songView(app) {
     h('span', { class: 'ms-sep' }),
     tbtn(L('undo'), 'Undo (Ctrl+Z)', undo), tbtn(L('redo'), 'Redo (Ctrl+Y)', redo),
     h('span', { class: 'ms-sep' }),
-    toggle('metronome', 'Click', 'Metronome'),
-    toggle('snap', 'Snap', 'Clips snap to the beat grid when you drag them'),
+    toggle('metronome', 'tuner', 'Metronome', 'A tick-tock sound on every beat while playing and recording — helps you stay in time. It is never in your exported song.'),
+    toggle('snap', 'grid', 'Snap to beat', 'When you drag a clip it lines up exactly with the beat. Turn Off to place clips freely (e.g. to fix a voice that is a little late).'),
     h('span', { class: 'ms-zoom' }, tbtn(L('zoomout'), 'Zoom out', () => zoomTo(pps / 1.5)), tbtn(L('zoomin'), 'Zoom in', () => zoomTo(pps * 1.5)), tbtn(L('fit', 'Fit'), 'Fit the whole song', () => zoomTo((tl.clientWidth - HEAD - 20) / Math.max(10, songEnd() + 4)))),
   );
   const addBar = h('div', { class: 'ms-addbar' },
@@ -719,8 +722,8 @@ export function songView(app) {
       const headEl = h('div', { class: `ms-head${sel.track === t.id ? ' sel' : ''}`, style: `--c:${t.color}`, onclick: () => { sel = { track: t.id, clip: sel.clip && trackById(sel.track) === t ? sel.clip : null }; render(); } },
         h('div', { class: 'ms-head-top' },
           h('span', { class: 'ms-name' }, ic(KIND_ICON[t.kind] || 'music'), t.name),
-          ctl('M', 'Mute', t.mute, () => { t.mute = !t.mute; save(); render(); if (live && !rec) play(now()); }),
-          ctl('S', 'Solo (only this track)', t.solo, () => { t.solo = !t.solo; save(); render(); if (live && !rec) play(now()); })),
+          ctl('Mute', 'Mute: silence this track', t.mute, () => { t.mute = !t.mute; save(); render(); if (live && !rec) play(now()); }),
+          ctl('Solo', 'Solo: hear only this track', t.solo, () => { t.solo = !t.solo; save(); render(); if (live && !rec) play(now()); })),
         h('div', { class: 'ms-head-sub' },
           h('span', { class: 'ms-fxtag' }, [VOICE_FX[t.fx]?.name, t.tune && t.tune !== 'off' ? 'Auto-tune' : null].filter((x) => x && x !== 'Clean (no effect)').join(' + ') || 'No effects'),
           h('span', { class: 'ms-busy', 'data-busy': t.id })),
@@ -737,7 +740,7 @@ export function songView(app) {
           tbtn(L('import', 'Import instrumental'), 'MP3 / WAV / M4A', () => fileIn.click(), 'btn primary'),
           tbtn(L('drum', 'Make a beat'), '', () => app.go('beats'), 'btn'),
           tbtn(L('record', 'Just record'), '', () => startRecording(), 'btn'))),
-      h('div', { class: 'ms-playhead' }));
+      rows.length ? h('div', { class: 'ms-playhead' }) : null);
     const keepScroll = tl.scrollLeft;
     tl.replaceChildren(grid);
     tl.scrollLeft = keepScroll;

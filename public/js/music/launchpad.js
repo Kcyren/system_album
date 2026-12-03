@@ -185,7 +185,7 @@ export function launchpad(app) {
     scan();
     if (quiet) return lp.connected;
     if (!lp.connected) app.toast('No MIDI device found. Plug in the Launchpad with USB, then press Connect again.');
-    else app.toast(`${lp.name} connected${lp.out && lp.sysex ? ' — the pads are lit!' : ''}`);
+    else app.toast(`${lp.name} connected${lp.out && lp.sysex ? ' — the pads are lit!' : ''} Play it on any screen. To record it into your song: Song → Pads & keys → Record what I play.`);
     return lp.connected;
   };
   lp.close = () => {

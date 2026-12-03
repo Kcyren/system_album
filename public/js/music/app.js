@@ -100,6 +100,7 @@ export function musicStudio({ toast, useFile }) {
     return made[id];
   }
   app.go = go;
+  tabBar.append(h('button', { type: 'button', class: 'ms-tab-start', title: 'Show “What do you want to make today?”', onclick: () => app.showStart?.() }, L('target', 'Start')));
   app.view = make;
   app.peek = (id) => made[id] || null; // a view only if it already exists
   app.lp = launchpad(app);
@@ -138,7 +139,7 @@ export function musicStudio({ toast, useFile }) {
     h('div', { class: 'ms-start-head' }, h('b', {}, 'What do you want to make today?'),
       h('button', { type: 'button', class: 'btn small', onclick: () => { startBox.hidden = true; try { localStorage.setItem('sa_music_start', 'hide'); } catch { /* ignore */ } } }, 'Hide')),
     h('div', { class: 'ms-goals' }, ...goals.map(([iconName, title, sub, tab, tip]) => h('button', {
-      type: 'button', class: 'ms-goal', onclick: () => { go(tab); showTip(tip); },
+      type: 'button', class: 'ms-goal', onclick: () => { go(tab); showTip(tip); startBox.hidden = true; }, // tidy: the chooser steps aside once you've picked
     }, ic(iconName), h('b', {}, title), h('small', {}, sub)))));
   app.showStart = () => { startBox.hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); try { localStorage.removeItem('sa_music_start'); } catch { /* ignore */ } };
   const el = h('div', { class: 'ms' }, startBox, settingsBar, tabBar, tipBar, body);

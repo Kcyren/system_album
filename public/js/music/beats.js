@@ -284,7 +284,7 @@ export function beatsView(app) {
       const pick = soundPicker(`Row ${r + 1} sound`);
       pick.value = String(row.pad);
       pick.addEventListener('change', () => { row.pad = Number(pick.value); savePat(); drawGrid(); hitPad(row.pad); });
-      const mute = h('button', { type: 'button', class: `ms-tbtn${row.mute ? ' on' : ''}`, title: 'Mute this row', onclick: () => { row.mute = !row.mute; savePat(); drawGrid(); } }, 'M');
+      const mute = h('button', { type: 'button', class: `ms-tbtn${row.mute ? ' on' : ''}`, title: row.mute ? 'This row is muted — click to hear it again' : 'Mute this row (silence it)', 'aria-label': 'Mute this row', onclick: () => { row.mute = !row.mute; savePat(); drawGrid(); } }, ic(row.mute ? 'mute' : 'volume'));
       const remove = h('button', { type: 'button', class: 'ms-tbtn', title: 'Remove this row', 'aria-label': 'Remove this row', onclick: () => { if (pat.rows.length > 1) { pat.rows.splice(r, 1); savePat(); drawGrid(); } } }, ic('x'));
       const cells = row.steps.slice(page * STEPS, page * STEPS + STEPS).map((v, s0) => {
         const s = page * STEPS + s0;
@@ -329,7 +329,7 @@ export function beatsView(app) {
     const followBox = h('input', { type: 'checkbox' });
     followBox.checked = follow;
     followBox.addEventListener('change', () => { follow = followBox.checked; });
-    barsEl.replaceChildren(
+    barsEl.replaceChildren(...[
       h('span', { class: 'muted small' }, `Pattern: ${pat.bars} bar${pat.bars > 1 ? 's' : ''}`),
       h('span', { class: 'ms-banks' }, ...Array.from({ length: pat.bars }, (_, b) => h('button', {
         type: 'button', class: `ms-bank${b === page ? ' on' : ''}`, title: `Edit bar ${b + 1}`,
@@ -337,7 +337,8 @@ export function beatsView(app) {
       }, `Bar ${b + 1}`))),
       pat.bars < 8 ? h('button', { type: 'button', class: 'btn small', title: 'Make the pattern longer — the new bar starts as a copy of this one', onclick: addBar }, L('plus', 'Add bar')) : null,
       pat.bars > 1 ? h('button', { type: 'button', class: 'btn small', title: 'Remove the bar you are looking at', onclick: removeBar }, L('minus', 'Remove bar')) : null,
-      pat.bars > 1 ? h('label', { class: 'check' }, followBox, 'Follow while playing') : null);
+      pat.bars > 1 ? h('label', { class: 'check' }, followBox, 'Follow while playing') : null,
+    ].filter(Boolean));
   }
 
   function surprise() {

@@ -6,6 +6,12 @@
 
 // ------------------------------------------------------------ music theory
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT_NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
+// Note name spelled the way musicians expect in this key (C minor → E♭, A♭, B♭; A major → C#, F#, G#)
+export function spell(pc, key, scale) {
+  const flatKeys = scale === 'minor' ? [0, 2, 3, 5, 7, 8, 10] : [1, 3, 5, 6, 8, 10];
+  return (flatKeys.includes(key) ? FLAT_NAMES : NOTE_NAMES)[((pc % 12) + 12) % 12];
+}
 export const SCALES = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11] };
 export const mtof = (m) => 440 * 2 ** ((m - 69) / 12);
 export const ftom = (f) => 69 + 12 * Math.log2(f / 440);

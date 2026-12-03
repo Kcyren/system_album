@@ -548,3 +548,48 @@ table.simple td:last-child { text-align: right; }
   .ms-goals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ms-settings-hint { display: none; }
 }
+
+/* ---------- Polish round 2 ---------- */
+/* tabs: always visible, wrap instead of hiding in a scroller */
+.ms-tabs { display: flex; flex-wrap: wrap; overflow: visible; min-height: 44px; gap: 8px; padding: 2px 0; }
+.ms-tabs button { flex: 0 0 auto; min-height: 40px; }
+
+/* beat grid: steady, compact squares on any screen width */
+.ms-seq-cells { gap: 5px; }
+.ms-cell { aspect-ratio: auto; height: 38px; min-width: 22px; border-radius: 6px; }
+.ms-seq-cells .ms-cell:nth-child(4n) { margin-right: 4px; }
+.ms-seq-row { min-height: 40px; }
+.ms.big .ms-cell { height: 46px; }
+@media (max-width: 650px) { .ms-cell { height: 30px; } }
+
+/* piano: out-of-key keys stay real keys, just dimmed (no grey blocks) */
+.ms-key.off { filter: none; cursor: not-allowed; }
+.ms-key.off.white { background: linear-gradient(180deg, #cfd3dc 0%, #e6e8ee 15%, #eceef3 85%, #d6d9e1 100%); color: #a7aebf; }
+.ms-key.off.white span { color: #b4bac8; }
+.ms-key.off.black { background: linear-gradient(180deg, #23262f 0%, #121419 70%, #1c1f27 100%); opacity: .75; }
+
+/* tuner: calmer empty state */
+.ms-tuner-note { min-height: 72px; }
+.ms-tabs .ms-tab-start { order: 99; margin-left: auto; background: transparent; border-style: dashed; color: #a9b5cf; }
+
+/* ---------- Clear on/off switches + Mute / Solo words ---------- */
+.ms-switch { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 5px 6px 5px 11px; border-radius: 30px; border: 1px solid #3a4767; background: #0b1020; color: #c3cde0; font: 700 12px 'DM Sans', sans-serif; cursor: pointer; }
+.ms-switch .mi-wrap { width: 14px; height: 14px; color: #7d8bab; }
+.ms-switch-state { min-width: 34px; padding: 3px 8px; border-radius: 20px; background: #1c2540; color: #8f9cb9; font-size: 11px; text-align: center; }
+.ms-switch.on { border-color: #2c7a47; color: #fff; }
+.ms-switch.on .mi-wrap { color: #7ee0a1; }
+.ms-switch.on .ms-switch-state { background: #1d6b3d; color: #d8ffe6; }
+.ms-switch:hover { border-color: var(--blue-2); }
+.ms-head .ms-tbtn { width: auto; padding: 0 7px; font-size: 10px; letter-spacing: .02em; }
+.ms-seq-head .ms-tbtn { width: 26px; height: 26px; }
+.ms-seq-head .ms-tbtn.on { background: #3a1318; border-color: #7a3040; color: #ffb4b4; }
+.ms-insp .ms-slider { display: flex; width: 100%; max-width: 360px; margin: 8px 0; }
+.ms-insp .ms-slider input[type=range] { flex: 1; width: auto; }
+.ms-insp h4 { margin-top: 4px; }
+.ms h4 .mi-wrap { margin-right: 7px; }
+
+/* keyboard: tidy key sizes, labels and out-of-key keys */
+.ms-keybed .ms-kbd { height: 210px; max-width: 100%; }
+.ms-key.white { padding-bottom: 10px; }
+.ms-key.white span { font-size: 10px; font-weight: 700; }
+.ms-key.off.white::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, #00000008 6px 12px); border-radius: inherit; pointer-events: none; }

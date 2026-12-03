@@ -1,6 +1,6 @@
 // Keys: a piano keyboard with "only right notes", one-finger chords, chord
 // buttons that always fit the key, and recording straight into the song.
-import { audio, liveMaster, INSTRUMENTS, inScale, chordOn, NOTE_NAMES, SCALES, offline, makeOut, instrumentGroups, loadInstrument, isLoaded } from './engine.js';
+import { audio, liveMaster, INSTRUMENTS, inScale, chordOn, NOTE_NAMES, SCALES, offline, makeOut, instrumentGroups, loadInstrument, isLoaded, spell } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
 const KEYMAP = ['a', 'w', 's', 'e', 'd', 'f', 't', 'g', 'y', 'h', 'u', 'j', 'k', 'o', 'l', 'p', ';', "'"];
@@ -74,7 +74,7 @@ export function keysView(app) {
       const black = [1, 3, 6, 8, 10].includes(m % 12);
       const ok = inScale(m, key, scale);
       const off = st.onlyKey && !ok;
-      const label = NOTE_NAMES[m % 12];
+      const label = spell(m % 12, key, scale);
       const kb = keyLabelFor(m);
       const el = h('button', {
         type: 'button', class: `ms-key ${black ? 'black' : 'white'}${ok ? ' inkey' : ''}${off ? ' off' : ''}${(m - key) % 12 === 0 ? ' root' : ''}`,
@@ -119,7 +119,7 @@ export function keysView(app) {
       const third = ch[1] - ch[0];
       const fifth = ch[2] - ch[0];
       const quality = fifth === 6 ? 'dim' : third === 3 ? 'm' : '';
-      const name = `${NOTE_NAMES[ch[0] % 12]}${quality}`;
+      const name = `${spell(ch[0] % 12, key, scale)}${quality}`;
       const id = `c${d}`;
       const b = h('button', { type: 'button', class: 'ms-chordpad', 'aria-label': `Chord ${name}` }, h('b', {}, name), h('small', {}, `${r}${quality === 'm' ? ' (sad)' : quality === 'dim' ? ' (tense)' : ' (happy)'} · ${d + 1}`));
       b.addEventListener('pointerdown', (e) => { e.preventDefault(); b.classList.add('down'); noteOn(id, [ch[0] - 12, ...ch]); });

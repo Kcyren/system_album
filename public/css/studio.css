@@ -807,3 +807,17 @@ table.simple td:last-child { text-align: right; }
 .ms-lyr-view p.next { color: #a9b5cf; }
 @media (max-width: 650px) { .ms-lyr-view p { font-size: 18px; } }
 .ms-lyr-view { overflow-x: hidden; max-height: 230px; }
+
+/* ---------- Sound library ---------- */
+.ms-lib > summary { cursor: pointer; font-weight: 700; }
+.ms-lib[open] > summary { margin-bottom: 10px; }
+.ms-lib-tools { display: grid; gap: 8px; margin-bottom: 10px; }
+.ms-lib-search { width: 100%; max-width: 360px; }
+.ms-lib-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; max-height: 340px; overflow-y: auto; }
+.ms-lib-item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; background: #0b1020; border: 1px solid #222c48; cursor: grab; }
+.ms-lib-item:hover { border-color: #445caa; }
+.ms-lib-item > .mi-wrap { width: 18px; height: 18px; color: #8ea6ff; }
+.ms-lib-item > span { flex: 1; min-width: 0; }
+.ms-lib-item b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ms-lib-item small { color: #8f9cb9; font-size: 11px; }
+@media (max-width: 650px) { .ms-lib-body { grid-template-columns: 1fr; } .ms-lib-item .btn:not(.primary) { display: none; } }

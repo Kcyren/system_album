@@ -7,6 +7,7 @@ import {
 import { micPanel } from './app.js';
 import { pianoRoll } from './pianoroll.js';
 import { lyricsPanel } from './lyrics.js';
+import { libraryPanel } from './library.js';
 import { loadInstrument, trackTone, masterBuffer, encodeMp3, makeZip } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
@@ -1157,6 +1158,7 @@ export function songView(app) {
       fade('fi', 'Fade in'), fade('fo', 'Fade out'),
       c.notes ? tbtn(L('piano', 'Edit notes'), 'Open the piano roll to move, stretch, add or delete notes', () => openRoll(c), 'btn small primary') : null,
       c.notes ? null : tbtn(L('layers', 'Separate / remove vocals'), 'Keep only the vocals, drums, bass or music of this clip', () => openSeparate(t, c), 'btn small primary'),
+      c.notes ? null : tbtn(L('grid', 'Chop to pads'), 'Cut this clip into up to 16 slices (at its hits) and put them on pads — Bank D', () => chopToPads(c)),
       t.kind !== 'voice' && !c.notes ? tbtn(L('search', 'Find key & tempo'), 'Listen to this clip and suggest the song key and BPM', () => suggestKeyTempo(bufs.get(c.bufId))) : null,
       takeSwapper(t, c),
       tbtn(L('x'), 'Deselect', () => { sel.clip = null; render(); }),
@@ -1372,7 +1374,7 @@ export function songView(app) {
     const r = grid.getBoundingClientRect();
     return Math.max(0, (e.clientX - r.left - HEAD) / pps);
   };
-  const isDrop = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'application/x-sa-beat' || t === 'Files');
+  const isDrop = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'application/x-sa-beat' || t === 'application/x-sa-loop' || t === 'Files');
   tl.addEventListener('dragover', (e) => {
     if (!isDrop(e)) return;
     e.preventDefault();
@@ -1389,6 +1391,12 @@ export function songView(app) {
     dropLine.hidden = true;
     const laneId = e.target.closest?.('[data-lane]')?.dataset.lane || e.target.closest?.('.ms-clip')?.parentElement?.dataset.lane;
     const lane = trackById(laneId);
+    const loopId = e.dataTransfer.getData('application/x-sa-loop');
+    if (loopId) {
+      const l = lib.byId(loopId);
+      if (l) await addLoopAt(l, Math.round(dropTime(e) / barSec()) * barSec());
+      return;
+    }
     const bars = e.dataTransfer.getData('application/x-sa-beat');
     if (bars) {
       const at = Math.round(dropTime(e) / barSec()) * barSec();
@@ -1422,9 +1430,65 @@ export function songView(app) {
     tbtn(L('piano', 'New melody (draw notes)'), 'An empty melody clip you fill with the mouse in the piano roll', () => newNotesClip('keys')),
     tbtn(L('grid', 'New drum part (draw hits)'), 'An empty drum clip you fill in the drum editor', () => newNotesClip('pads')));
 
+  // ---- sound library: loops in the song's key and tempo
+  let previewSrc = null;
+  async function addLoopAt(l, at) {
+    await addNotes({ notes: l.notes(), inst: l.inst, at, name: l.name, kind: l.kind, bars: l.bars });
+    toast(`“${l.name}” added. Tap it → Edit notes to change it.`);
+  }
+  const lib = libraryPanel(app, {
+    addLoop: (l) => addLoopAt(l, Math.round(Math.max(0, pos) / barSec()) * barSec()),
+    async preview(l) {
+      try { previewSrc?.stop(); } catch { /* done */ }
+      const buf = await renderNotes({ notes: l.notes(), inst: l.inst, dur: l.bars * barSec() });
+      const ctx = audio();
+      previewSrc = ctx.createBufferSource();
+      previewSrc.buffer = buf;
+      previewSrc.connect(liveMaster());
+      previewSrc.start();
+    },
+  });
+  // ---- sampler: chop a clip into 16 pads (bank D)
+  function chopToPads(c) {
+    const src = bufs.get(c.bufId);
+    if (!src) return;
+    const sr = src.sampleRate;
+    const a = Math.floor(c.offset * sr);
+    const b = Math.min(src.length, Math.floor((c.offset + c.dur) * sr));
+    const d = src.getChannelData(0);
+    const hop = Math.round(sr * 0.01);
+    const env = [];
+    for (let i = a; i < b; i += hop) { let s = 0; for (let j = i; j < Math.min(b, i + hop); j += 1) s += d[j] * d[j]; env.push(Math.sqrt(s / hop)); }
+    const peak = Math.max(...env) || 1;
+    const onsets = [];
+    for (let k = 2; k < env.length; k += 1) {
+      const rise = env[k] - Math.max(env[k - 1], env[k - 2]);
+      if (rise > peak * 0.12 && (!onsets.length || k - onsets[onsets.length - 1].k > 8)) onsets.push({ k, rise });
+    }
+    let starts = onsets.sort((x, y) => y.rise - x.rise).slice(0, 16).map((o) => o.k * hop).sort((x, y) => x - y);
+    if (starts.length < 4) starts = Array.from({ length: 16 }, (_, i) => Math.floor(((b - a) * i) / 16)); // even slices
+    const ch = src.numberOfChannels;
+    starts.forEach((s, i) => {
+      const start = a + s;
+      const end = Math.min(b, a + (starts[i + 1] ?? (b - a)), start + Math.round(sr * 2.5));
+      const len = Math.max(64, end - start);
+      const slice = new AudioBuffer({ length: len, numberOfChannels: ch, sampleRate: sr });
+      for (let k = 0; k < ch; k += 1) {
+        const seg = src.getChannelData(k).slice(start, start + len);
+        const fade = Math.min(len, Math.round(sr * 0.01));
+        for (let j = 0; j < fade; j += 1) seg[len - 1 - j] *= j / fade; // no click at the end
+        slice.copyToChannel(seg, k);
+      }
+      app.customPads.set(48 + i, slice);
+      store(`pad:${48 + i}`, bufferToStore(slice));
+    });
+    for (let i = starts.length; i < 16; i += 1) { app.customPads.delete(48 + i); store(`pad:${48 + i}`, undefined); }
+    toast(`Chopped into ${starts.length} pads. Play them: Pads & keys → Bank D (or Beat maker → Pads → Bank D).`);
+  }
   lyr = lyricsPanel(app, { project: () => project, now: () => (live ? now() : pos), isPlaying: () => Boolean(live), changed: () => save(), tracks: app.tracks || [] });
   const el = h('div', { class: 'ms-song' },
     lyr.el,
+    lib.el,
     h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, secBar, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),

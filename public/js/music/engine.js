@@ -1282,7 +1282,9 @@ const CATS = {
   'FX & transitions': ['Riser FX', 'Laser', 'Impact', 'Scratch', 'Air horn', 'Sweep down', 'Vinyl crackle', 'Glitch'],
   'Rolls & fills': ['Snare roll', 'Tom roll'],
 };
-for (const p of PADS) p.cat = Object.keys(CATS).find((c) => CATS[c].includes(p.name)) || 'Other';
+// bank D: empty until a clip is chopped into pads (Song → a clip → "Chop to pads")
+for (let i = 1; i <= 16; i += 1) PADS.push({ name: `Chop ${i}`, color: ['#ff5d73', '#ffb347', '#7ee0a1', '#5b86ff'][(i - 1) % 4], play: () => {}, bank: 'D', cat: 'Your chops' });
+for (const p of PADS) p.cat = p.cat || Object.keys(CATS).find((c) => CATS[c].includes(p.name)) || 'Other';
 
 // ------------------------------------------------------------- mastering
 // "Master my song": glue compression, a touch of air, loudness to about

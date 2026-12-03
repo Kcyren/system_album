@@ -8,11 +8,11 @@ import { launchpadPanel } from './launchpad.js';
 import { L, ic, setL } from './icons.js';
 
 const STEPS = 16;
-const ROW_PADS = [0, 1, 2, 3, 4, 5, 6, 10];
+export const ROW_PADS = [0, 1, 2, 3, 4, 5, 6, 10];
 const P = (s) => [...s.replace(/\s/g, '')].slice(0, STEPS).map((c) => (c === 'x' ? 1 : c === 'o' ? 0.55 : 0));
 
 // Ready-made beats. Rows: kick, snare, clap, hat, open hat, 808, rim, shaker.
-const PRESETS = {
+export const PRESETS = {
   trap: { name: 'Trap', bpm: 140, swing: 0, chords: 'dark', rows: ['x......x..x.....', '................', '........x.......', 'x.x.x.x.x.xxx.x.', '................', 'x......x..x.....', '................', '................'] },
   boombap: { name: 'Boom bap (90s hip-hop)', bpm: 90, swing: 0.22, chords: 'emotional', rows: ['x.......x.x.....', '....x.......x...', '................', 'x.x.x.x.x.x.x.x.', '..............x.', '................', '................', '................'] },
   drill: { name: 'Drill', bpm: 142, swing: 0, chords: 'dark', rows: ['x.....x.........', '................', '........x.......', 'x..x..x.x..x.x..', '................', 'x.....x...x..x..', '...x.......x....', '................'] },
@@ -38,7 +38,7 @@ export function beatsView(app) {
 
   // your own sounds on pads (kept in this browser)
   (async () => {
-    for (let i = 0; i < 16; i += 1) {
+    for (let i = 0; i < PADS.length; i += 1) {
       const b = bufferFromStore(await load(`pad:${i}`));
       if (b) app.customPads.set(i, b);
     }
@@ -150,7 +150,7 @@ export function beatsView(app) {
 
   // ---- pads
   let bank = 0; // 0 = bank A (drums), 16 = bank B (FX & musical hits)
-  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums'], ['C', 32, 'Bank C — more kicks, snares, hats & percussion']].map(([label, base, title]) => h('button', {
+  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums'], ['C', 32, 'Bank C — more kicks, snares, hats & percussion'], ['D', 48, 'Bank D — your chops (Song → a clip → Chop to pads)']].map(([label, base, title]) => h('button', {
     type: 'button', class: `ms-bank${base === 0 ? ' on' : ''}`, title,
     onclick: () => {
       bank = base;

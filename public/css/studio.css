@@ -593,3 +593,35 @@ table.simple td:last-child { text-align: right; }
 .ms-key.white { padding-bottom: 10px; }
 .ms-key.white span { font-size: 10px; font-weight: 700; }
 .ms-key.off.white::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, #00000008 6px 12px); border-radius: inherit; pointer-events: none; }
+
+/* ---------- Keyboard v3: real-instrument look ---------- */
+.ms-keybed { position: relative; padding: 16px 18px 18px; border-radius: 18px;
+  background: linear-gradient(180deg, #2a2f3d 0%, #161922 18%, #0d0f15 100%);
+  border: 1px solid #343a4c; box-shadow: inset 0 1px 0 #ffffff1f, inset 0 -3px 0 #00000080, 0 24px 50px #000c, 0 2px 0 #3a4054; }
+.ms-keybed::before { content: ''; position: absolute; left: 18px; right: 18px; top: 8px; height: 1px; background: linear-gradient(90deg, transparent, #ffffff26, transparent); }
+.ms-keybed-top { margin-bottom: 14px; }
+.ms-lcd { border-radius: 6px; background: radial-gradient(120% 140% at 30% 0%, #10314a 0%, #07131e 60%); border: 1px solid #000; box-shadow: inset 0 0 0 1px #1f3a52, inset 0 3px 10px #000e, 0 1px 0 #ffffff14; }
+.ms-knobs i { width: 34px; height: 34px; background: radial-gradient(circle at 38% 30%, #6a7086 0%, #343848 45%, #15171e 75%); box-shadow: 0 4px 8px #000c, 0 0 0 3px #0c0e13, 0 0 0 4px #2b3040, inset 0 1px 0 #ffffff2e; }
+.ms-keybed .ms-kbd { height: 220px; padding: 0 4px 4px; gap: 0; border-radius: 4px; background: linear-gradient(180deg, #000 0%, #0a0b10 100%); box-shadow: inset 0 8px 12px #000, inset 0 -2px 0 #ffffff0d; }
+.ms-keybed .ms-kbd::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 10px; z-index: 3; background: linear-gradient(180deg, #000000d9, transparent); pointer-events: none; border-radius: 4px 4px 0 0; }
+.ms-key.white { margin-right: 2px; border-radius: 0 0 7px 7px;
+  background: linear-gradient(180deg, #c9ced8 0%, #f3f4f7 6%, #ffffff 60%, #f1f2f6 88%, #d9dce4 100%);
+  box-shadow: inset 0 -8px 0 #d0d4de, inset 0 -9px 0 #b9bfcc, inset 1px 0 0 #ffffff, inset -1px 0 0 #c4c9d4, 0 3px 0 #8d93a3, 0 6px 8px #000a;
+  transition: transform .05s ease, box-shadow .05s ease, background .1s; }
+.ms-key.white:last-child { margin-right: 0; }
+.ms-key.black { width: calc(var(--kw) * .58); height: 62%; border-radius: 0 0 5px 5px;
+  background: linear-gradient(180deg, #3a3f4f 0%, #1b1e27 8%, #0e1016 70%, #262a35 92%, #15171e 100%);
+  box-shadow: inset 0 -7px 0 #050608, inset 0 -8px 0 #2f3442, inset 1px 0 0 #ffffff1a, inset -1px 0 0 #00000080, 0 5px 8px #000e, 2px 6px 10px #0009;
+  transition: transform .05s ease, box-shadow .05s ease; }
+.ms-key.black::after { content: ''; position: absolute; left: 18%; right: 18%; top: 6px; height: 38%; border-radius: 3px; background: linear-gradient(180deg, #ffffff22, transparent); pointer-events: none; }
+.ms-key.inkey.white::before, .ms-key.inkey.black::before { width: 7px; height: 7px; top: 12px; margin-left: -3.5px; background: #5b86ff; box-shadow: 0 0 0 2px #5b86ff33, 0 0 10px #5b86ff; }
+.ms-key.root.white::before, .ms-key.root.black::before { background: #ff6bd6; box-shadow: 0 0 0 2px #ff6bd633, 0 0 10px #ff6bd6; }
+.ms-key.down.white { transform: translateY(3px); background: linear-gradient(180deg, #b8c3e6 0%, #e6ebfb 10%, #f1f4ff 100%); box-shadow: inset 0 -3px 0 #c2cbe6, inset 0 -4px 0 #a9b3d2, 0 0 0 #8d93a3, 0 2px 4px #0008, 0 0 18px #5b86ff66; }
+.ms-key.down.black { transform: translateY(3px); background: linear-gradient(180deg, #4a68e0, #1b2d72 80%); box-shadow: inset 0 -3px 0 #0b1020, 0 2px 4px #000c, 0 0 16px #5b86ffaa; }
+.ms-key.off.white { background: linear-gradient(180deg, #b9bec9 0%, #dfe2e8 6%, #e7e9ee 60%, #dcdfe6 100%); }
+.ms-key.off.white::after { display: none; }
+.ms-key.off.black { opacity: 1; filter: brightness(.7); }
+.ms-key.white span { color: #8a93a8; }
+.ms-key kbd { font: 700 9px 'Space Grotesk', sans-serif; padding: 2px 5px; border-radius: 4px; background: #0b10200f; border: 1px solid #0b102014; color: #6b7591; }
+.ms-key.black kbd { background: #ffffff12; border-color: #ffffff1a; color: #c9d2e8; }
+@media (max-width: 650px) { .ms-keybed .ms-kbd { height: 160px; } .ms-keybed { padding: 12px 10px 12px; } }

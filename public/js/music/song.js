@@ -494,7 +494,7 @@ export function songView(app) {
     bass: 'Bass only',
     music: 'Music only (no vocals, no drums)',
   };
-  const sepBox = h('div', { class: 'ms-sep', hidden: true });
+  const sepBox = h('div', { class: 'ms-stems', hidden: true });
   function openSeparate(t, c) {
     const mute = h('input', { type: 'checkbox', checked: true });
     const status = h('span', { class: 'muted small', role: 'status' });
@@ -541,7 +541,7 @@ export function songView(app) {
       }
     };
     sepBox.replaceChildren(
-      h('div', { class: 'ms-sep-head' }, h('b', {}, L('layers', `Separate “${c.name || t.name}”`)), tbtn(L('x'), 'Close', () => { sepBox.hidden = true; })),
+      h('div', { class: 'ms-stems-head' }, h('b', {}, L('layers', `Separate “${c.name || t.name}”`)), tbtn(L('x'), 'Close', () => { sepBox.hidden = true; })),
       h('p', { class: 'hint' }, 'Pick what you want to keep. The result goes on a new track at the same place, so you can still mix them. Best on stereo songs from streaming/MP3; it’s done on this device and nothing is uploaded.'),
       h('div', { class: 'ms-chips' }, ...Object.entries(STEMS).map(([id, name]) => h('button', { type: 'button', class: 'ms-chip', onclick: (e) => run(id, e.target) }, name))),
       h('label', { class: 'check' }, mute, 'Mute the original track'),

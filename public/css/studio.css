@@ -480,10 +480,10 @@ table.simple td:last-child { text-align: right; }
 .ms-dragbeat .mi-wrap { width: 16px; height: 16px; }
 .ms-dropline { position: absolute; top: 0; bottom: 0; left: 0; width: 3px; margin-left: -1px; background: #7ee0a1; box-shadow: 0 0 12px #7ee0a1; z-index: 7; pointer-events: none; }
 .ms-dropline[hidden] { display: none; }
-.ms-sep { margin-top: 10px; padding: 12px; border-radius: 10px; background: #0b1020; border: 1px solid #5b86ff66; display: grid; gap: 10px; }
-.ms-sep[hidden] { display: none; }
-.ms-sep-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.ms-sep .progress { margin: 0; }
+.ms-stems { margin-top: 10px; padding: 12px; border-radius: 10px; background: #0b1020; border: 1px solid #5b86ff66; display: grid; gap: 10px; }
+.ms-stems[hidden] { display: none; }
+.ms-stems-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.ms-stems .progress { margin: 0; }
 .ms-banks { display: inline-flex; border: 1px solid #303c5b; border-radius: 8px; overflow: hidden; }
 .ms-bank { background: #0b1020; color: #a9b5cf; border: 0; padding: 6px 12px; font-weight: 700; font-size: 12px; cursor: pointer; }
 .ms-bank.on { background: var(--blue-2); color: #fff; }
@@ -503,3 +503,48 @@ table.simple td:last-child { text-align: right; }
 .ms-seq-head .ms-tbtn { display: inline-grid; place-items: center; }
 .ms-addrow { justify-self: start; margin-top: 4px; }
 .ms-seq-row { min-width: 680px; }
+
+/* ---------- Layout fixes: never wider than the screen ---------- */
+.ms, .ms-body, .ms-song, .ms-beats, .ms-keys, .ms-tuner { min-width: 0; max-width: 100%; }
+.ms { grid-template-columns: minmax(0, 1fr); }
+.ms > *, .ms-body > *, .ms-song > * { min-width: 0; }
+.ms-deck { overflow: hidden; }
+.ms-tl { width: 100%; }
+.ms .ms-row.ms-ruler-row { min-height: 26px; height: 26px; }
+.ms-corner { padding: 7px 12px; line-height: 12px; }
+
+/* tip bar: icon, text, close — in one tidy line */
+.ms-tip { padding: 9px 12px; gap: 10px; }
+.ms-tip > .mi-wrap { flex: none; width: 18px; height: 18px; }
+.ms-tip > span:not(.mi-wrap) { flex: 1; min-width: 0; text-align: left; }
+
+/* start cards: smaller and in one row that fits */
+.ms-start { padding: 14px; }
+.ms-start-head { margin-bottom: 10px; }
+.ms-start-head b { font-size: 16px; }
+.ms-goals { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.ms-goal { padding: 11px 12px; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; align-items: center; }
+.ms-goal .mi-wrap { grid-row: span 2; margin: 0; width: 20px; height: 20px; }
+
+/* transport: clear groups, aligned heights */
+.ms-transport { row-gap: 10px; }
+.ms-transport .btn, .ms-addbar .btn { min-height: 38px; }
+.ms-transport .btn.small, .ms-addbar .btn.small { min-height: 34px; display: inline-flex; align-items: center; }
+.ms-sep { width: 1px; height: 26px; background: #303c5b; margin: 0 2px; }
+.ms-time { padding: 0 6px; }
+.ms-addbar { padding-top: 12px; border-top: 1px solid #ffffff0f; }
+.ms-addbar .btn.small { font-size: 12px; }
+
+/* settings bar: hint wraps under, buttons stay right */
+.ms-settings { row-gap: 8px; }
+.ms-settings-hint { flex: 1 1 220px; }
+
+/* empty tracks: show where to drop/record */
+.ms-lane:empty::after { content: 'Empty track: press Record, drop a beat here, or add a clip'; position: absolute; left: 16px; top: 50%; transform: translateY(-50%); font-size: 12px; color: #4f5d80; pointer-events: none; white-space: nowrap; }
+.ms-lane { position: relative; }
+
+@media (max-width: 760px) {
+  .ms-goal small { display: none; }
+  .ms-goals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ms-settings-hint { display: none; }
+}

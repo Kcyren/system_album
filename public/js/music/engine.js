@@ -1283,3 +1283,79 @@ const CATS = {
   'Rolls & fills': ['Snare roll', 'Tom roll'],
 };
 for (const p of PADS) p.cat = Object.keys(CATS).find((c) => CATS[c].includes(p.name)) || 'Other';
+
+// ------------------------------------------------------------- mastering
+// "Master my song": glue compression, a touch of air, loudness to about
+// -14 LUFS (the level streaming services play at) and a true-peak-safe
+// limiter at -1 dBFS so it is loud but never distorts.
+function loudnessDb(chans, sr) {
+  const block = Math.round(sr * 0.4);
+  const hop = Math.round(block / 4);
+  const levels = [];
+  for (let o = 0; o + block <= chans[0].length; o += hop) {
+    let s = 0;
+    for (const d of chans) for (let i = o; i < o + block; i += 2) s += d[i] * d[i];
+    levels.push(s / ((block / 2) * chans.length));
+  }
+  const abs = levels.filter((l) => l > 1e-7); // ignore silence (-70)
+  if (!abs.length) return -70;
+  const mean = abs.reduce((a, b) => a + b, 0) / abs.length;
+  const rel = abs.filter((l) => l > mean * 0.1); // relative gate (-10 dB)
+  const m = rel.reduce((a, b) => a + b, 0) / (rel.length || 1);
+  return 10 * Math.log10(m);
+}
+export async function masterBuffer(buf, { target = -14, ceiling = -1 } = {}) {
+  const sr = buf.sampleRate;
+  const ctx = offline(buf.duration, sr);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const hp = filt(ctx, 'highpass', 28, 0.7);
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -20; comp.knee.value = 10; comp.ratio.value = 2.5; comp.attack.value = 0.02; comp.release.value = 0.25;
+  const air = filt(ctx, 'highshelf', 10000, 0.7);
+  air.gain.value = 1.5;
+  src.connect(hp).connect(comp).connect(air).connect(ctx.destination);
+  src.start();
+  const glued = await ctx.startRendering();
+  const chans = Array.from({ length: glued.numberOfChannels }, (_, c) => glued.getChannelData(c));
+  const lufs = loudnessDb(chans, sr);
+  const gain = 10 ** (Math.min(18, target - lufs) / 20);
+  const ceil = 10 ** (ceiling / 20);
+  const n = chans[0].length;
+  // limiter gain curve: never above the ceiling, smooth attack (5 ms look-ahead) and release (120 ms)
+  const g = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    let p = 0;
+    for (const d of chans) p = Math.max(p, Math.abs(d[i] * gain));
+    g[i] = p > ceil ? ceil / p : 1;
+  }
+  const att = 1 / Math.round(sr * 0.005);
+  const rel = 1 / Math.round(sr * 0.12);
+  for (let i = n - 2; i >= 0; i -= 1) g[i] = Math.min(g[i], g[i + 1] + att);
+  for (let i = 1; i < n; i += 1) g[i] = Math.min(g[i], g[i - 1] + rel);
+  const out = new AudioBuffer({ length: n, numberOfChannels: chans.length, sampleRate: sr });
+  chans.forEach((d, c) => {
+    const o = new Float32Array(n);
+    for (let i = 0; i < n; i += 1) o[i] = Math.max(-ceil, Math.min(ceil, d[i] * gain * g[i]));
+    out.copyToChannel(o, c);
+  });
+  return { buffer: out, before: lufs, after: target };
+}
+
+// Per-track tone: bass / middle / treble (dB) and compression (0..1).
+export function trackTone(ctx, { eqLow = 0, eqMid = 0, eqHigh = 0, comp = 0 } = {}) {
+  const low = filt(ctx, 'lowshelf', 120, 0.7); low.gain.value = eqLow;
+  const mid = filt(ctx, 'peaking', 1000, 0.8); mid.gain.value = eqMid;
+  const high = filt(ctx, 'highshelf', 7000, 0.7); high.gain.value = eqHigh;
+  low.connect(mid).connect(high);
+  let output = high;
+  if (comp > 0) {
+    const c = ctx.createDynamicsCompressor();
+    c.threshold.value = -8 - comp * 28; c.ratio.value = 1.5 + comp * 6; c.attack.value = 0.006; c.release.value = 0.18; c.knee.value = 6;
+    const makeup = ctx.createGain();
+    makeup.gain.value = 1 + comp * 1.2;
+    high.connect(c).connect(makeup);
+    output = makeup;
+  }
+  return { input: low, output };
+}

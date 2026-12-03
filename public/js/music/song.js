@@ -6,7 +6,7 @@ import {
 } from './engine.js';
 import { micPanel } from './app.js';
 import { pianoRoll } from './pianoroll.js';
-import { loadInstrument } from './engine.js';
+import { loadInstrument, trackTone, masterBuffer } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
 const COLORS = ['#5b86ff', '#ff5d73', '#7ee0a1', '#ffb347', '#b07cff', '#5fd0c9', '#ff7aa8', '#ffd36b'];
@@ -197,8 +197,13 @@ export function songView(app) {
       g.gain.value = t.vol ?? 1;
       const p = ctx.createStereoPanner();
       p.pan.value = t.pan || 0;
-      vc.output.connect(g).connect(p).connect(out);
-      if (t.rev || t.echo) { const fx = sends(ctx, t.rev, t.echo, app.settings.bpm); vc.output.connect(fx.input); fx.output.connect(g); }
+      // effect → tone (bass/mid/treble, compression) → volume line → volume → left/right
+      const tone = trackTone(ctx, t);
+      const auto = ctx.createGain();
+      scheduleAuto(auto.gain, t.auto, from, when);
+      vc.output.connect(tone.input);
+      tone.output.connect(auto).connect(g).connect(p).connect(out);
+      if (t.rev || t.echo) { const fx = sends(ctx, t.rev, t.echo, app.settings.bpm); vc.output.connect(fx.input); fx.output.connect(auto); }
       for (const c of t.clips) {
         const buf = clipBuf(t, c);
         if (!buf || c.start + c.dur <= from + 0.001) continue;
@@ -221,6 +226,18 @@ export function songView(app) {
       }
     }
     return sources;
+  }
+  // volume line (automation): points { t, v } in seconds / 0..1.5, straight lines between them
+  const autoAt = (pts, x) => {
+    const s = [...pts].sort((a, b) => a.t - b.t);
+    if (x <= s[0].t) return s[0].v;
+    for (let i = 1; i < s.length; i += 1) if (x <= s[i].t) return s[i - 1].v + ((s[i].v - s[i - 1].v) * (x - s[i - 1].t)) / ((s[i].t - s[i - 1].t) || 1);
+    return s[s.length - 1].v;
+  };
+  function scheduleAuto(param, pts, from, when) {
+    if (!pts?.length) return;
+    param.setValueAtTime(autoAt(pts, Math.max(0, from)), when);
+    for (const pt of [...pts].sort((a, b) => a.t - b.t)) if (pt.t > from) param.linearRampToValueAtTime(pt.v, when + (pt.t - from));
   }
   function clicks(ctx, out, from, when, until) {
     const b = beatSec();
@@ -525,7 +542,12 @@ export function songView(app) {
       const ctx = offline(end + 2.5, rate);
       const out = makeOut(ctx);
       buildGraph(ctx, out, 0, 0);
-      return encodeWav(await ctx.startRendering());
+      let mixed = await ctx.startRendering();
+      if (app.settings.master !== false) {
+        exportNote.textContent = 'Mastering (making it loud and clear)…';
+        mixed = (await masterBuffer(mixed)).buffer;
+      }
+      return encodeWav(mixed);
     };
     let wav = await make(44100);
     if (wav.size > 45 * 1024 * 1024) wav = await make(32000); // keeps long songs under the upload limit
@@ -691,6 +713,12 @@ export function songView(app) {
       render();
       save();
     }, 'btn small danger'),
+    (() => {
+      const c = h('input', { type: 'checkbox' });
+      c.checked = app.settings.master !== false;
+      c.addEventListener('change', () => app.set({ master: c.checked }));
+      return h('label', { class: 'check', title: 'Glue compression, a little shine and streaming loudness (about -14 LUFS) with a limiter so it never distorts' }, c, 'Master my song (loud & clear, like streaming)');
+    })(),
     exportNote);
 
   function drawPlayhead(t = live ? now() : pos) {
@@ -798,6 +826,59 @@ export function songView(app) {
     drawPlayhead();
   }
 
+  // ---- volume line editing on a lane
+  const NS = 'http://www.w3.org/2000/svg';
+  function drawAuto(lane, t, width) {
+    lane.querySelectorAll('.ms-auto, .ms-autodot').forEach((n) => n.remove());
+    const pts = [...(t.auto || [])].sort((a, b) => a.t - b.t);
+    if (!pts.length) return;
+    const y = (v) => (1 - v / 1.5) * 100;
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'ms-auto');
+    svg.setAttribute('viewBox', `0 0 ${width} 100`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const line = document.createElementNS(NS, 'polyline');
+    line.setAttribute('points', [[0, y(pts[0].v)], ...pts.map((pt) => [pt.t * pps, y(pt.v)]), [width, y(pts[pts.length - 1].v)]].map((xy) => xy.join(',')).join(' '));
+    line.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.append(line);
+    lane.append(svg);
+    for (const pt of pts) {
+      const dot = h('i', { class: 'ms-autodot', style: `left:${pt.t * pps}px;top:${y(pt.v)}%`, title: `${Math.round(pt.v * 100)}% at ${fmtTime(pt.t)}` });
+      dot.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        remember();
+        try { dot.setPointerCapture(e.pointerId); } catch { /* fine */ }
+        const r = lane.getBoundingClientRect();
+        const move = (ev) => {
+          pt.t = Math.max(0, (ev.clientX - r.left) / pps);
+          pt.v = Math.max(0, Math.min(1.5, (1 - (ev.clientY - r.top) / r.height) * 1.5));
+          drawAuto(lane, t, width);
+        };
+        const up = () => { dot.removeEventListener('pointermove', move); save(); if (live && !rec) play(now()); };
+        dot.addEventListener('pointermove', move);
+        dot.addEventListener('pointerup', up, { once: true });
+      });
+      dot.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        if (t.auto.length <= 2) return toast('Keep at least two points (or press “Remove volume line”).');
+        remember();
+        t.auto.splice(t.auto.indexOf(pt), 1);
+        save();
+        drawAuto(lane, t, width);
+      });
+      lane.append(dot);
+    }
+  }
+  function addAutoPoint(e, lane, t) {
+    const r = lane.getBoundingClientRect();
+    remember();
+    t.auto = t.auto || [];
+    t.auto.push({ t: Math.max(0, (e.clientX - r.left) / pps), v: Math.max(0, Math.min(1.5, (1 - (e.clientY - r.top) / r.height) * 1.5)) });
+    save();
+    drawAuto(lane, t, lane.offsetWidth);
+    if (live && !rec) play(now());
+  }
+
   function renderHeads() {
     for (const t of project.tracks) {
       const b = tl.querySelector(`[data-busy="${t.id}"]`);
@@ -828,11 +909,13 @@ export function songView(app) {
     const rows = project.tracks.map((t) => {
       const lane = h('div', { class: 'ms-lane', 'data-lane': t.id, style: `width:${width}px; ${gridBg}` });
       lane.addEventListener('pointerdown', (e) => {
+        if (t.autoEdit && !e.target.closest('.ms-autodot')) { addAutoPoint(e, lane, t); return; }
         if (e.target !== lane) return;
         sel = { track: t.id, clip: null };
         seekFromEvent(e, lane);
         render();
       });
+      if (t.autoEdit) { lane.classList.add('auto-edit'); drawAuto(lane, t, width); }
       for (const c of t.clips) {
         const canvas = h('canvas', { class: 'ms-wave' });
         const el = h('div', {
@@ -926,6 +1009,13 @@ export function songView(app) {
       if (!inClip && t.clips.length) pos = Math.min(...t.clips.map((c) => c.start));
       if (t.clips.length) play(pos);
     };
+    const db = (key, label) => {
+      const r = h('input', { type: 'range', min: '-12', max: '12', step: '1', value: String(t[key] || 0), 'aria-label': label });
+      const out = h('span', { class: 'ms-db' }, `${t[key] > 0 ? '+' : ''}${t[key] || 0} dB`);
+      r.addEventListener('input', () => { t[key] = Number(r.value); out.textContent = `${t[key] > 0 ? '+' : ''}${t[key]} dB`; save(); });
+      r.addEventListener('change', () => { if (live && !rec) play(now()); });
+      return h('label', { class: 'ms-slider' }, label, r, out);
+    };
     const amount = (key, label) => {
       const r = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(t[key] || 0), 'aria-label': label });
       r.addEventListener('input', () => { t[key] = Number(r.value); save(); });
@@ -965,6 +1055,22 @@ export function songView(app) {
           h('label', { class: 'ms-slider' }, 'Left', pan, 'Right'),
           amount('rev', 'Reverb'),
           amount('echo', 'Echo'),
+          h('h4', {}, 'Tone'),
+          db('eqLow', 'Bass'),
+          db('eqMid', 'Middle'),
+          db('eqHigh', 'Treble'),
+          amount('comp', 'Compression (evens out loud & quiet)'),
+          h('button', {
+            class: `btn small${t.autoEdit ? ' primary' : ''}`, type: 'button',
+            title: 'Draw how loud this track is over time: click the line to add a point, drag points, double-click a point to remove it',
+            onclick: () => {
+              t.autoEdit = !t.autoEdit;
+              if (t.autoEdit && !t.auto?.length) t.auto = [{ t: 0, v: t.vol ?? 1 }, { t: Math.max(songEnd(), barSec() * 8), v: t.vol ?? 1 }];
+              render();
+              if (t.autoEdit) toast('Volume line on: click the line to add points, drag them up/down. Double-click a point to remove it.');
+            },
+          }, L('wave', t.autoEdit ? 'Done drawing volume' : 'Draw volume changes')),
+          t.auto?.length ? h('button', { class: 'btn small', type: 'button', onclick: () => { remember(); t.auto = []; t.autoEdit = false; save(); render(); } }, L('reset', 'Remove volume line')) : null,
           h('p', { class: 'hint' }, 'Volume is the slider on the track. Tip: voice a bit louder than the beat; extra takes (doubles) quieter and a little left/right.'))),
     );
     renderHeads();

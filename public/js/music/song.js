@@ -899,6 +899,8 @@ export function songView(app) {
     else dockBody.replaceChildren(b.seqPanel);
     dockTabs.querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.id === id)));
     dock.hidden = false;
+    dockBody.scrollTop = 0;
+    requestAnimationFrame(() => tl.scrollIntoView({ block: 'start', behavior: 'smooth' })); // keep the timeline visible above the panel
     dock.classList.remove('small');
     el.classList.add('dock-open');
     dockBtn.classList.add('primary');

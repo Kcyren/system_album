@@ -695,3 +695,29 @@ table.simple td:last-child { text-align: right; }
   .ms-lane:empty::after { content: 'Empty: press Record or drop a beat'; left: 10px; font-size: 11px; }
   .ms-row { min-height: 64px; }
 }
+
+/* ---------- Instrument dock: everything visible without scrolling ---------- */
+/* pads: 2 rows of 8, like a Launchkey */
+.ms-dock-body p.hint, .ms-dock-body p.muted.small { display: none; }
+.ms-dock-body .ms-transport h3 { font-size: 14px; }
+.ms-dock-body .panel + .panel { margin-top: 6px; }
+.ms-dock-body .ms-padrig { max-width: none; margin-top: 8px; padding: 10px; border-radius: 14px; }
+.ms-dock-body .ms-pads { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
+.ms-dock-body .ms-pad { aspect-ratio: auto; height: 76px; font-size: 11px; padding: 7px; }
+.ms-dock-body .ms-padedit { margin-top: 8px; }
+/* keys: shorter keybed, chords in one row */
+.ms-dock-body .ms-keybed-top { display: none; }
+.ms-dock-body .ms-keybed { margin-top: 8px; padding: 8px 10px 10px; }
+.ms-dock-body .ms-keybed .ms-kbd { height: 130px; }
+.ms-dock-body .ms-chordpads { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
+.ms-dock-body .ms-chordpad { padding: 8px 4px; }
+.ms-dock-body .ms-chordpad b { font-size: 15px; }
+.ms-dock-body .ms-chordpad small { display: none; }
+.ms-dock-body h3 { font-size: 14px; margin: 0; }
+.ms-dock { max-height: 52vh; }
+.ms-song.dock-open { padding-bottom: 52vh; }
+@media (max-width: 650px) {
+  .ms-dock-body .ms-pads { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .ms-dock-body .ms-pad { height: 54px; font-size: 10px; }
+  .ms-dock-body .ms-chordpads { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

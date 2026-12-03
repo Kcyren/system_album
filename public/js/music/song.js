@@ -1,0 +1,1032 @@
+// Song view: a multitrack studio. Import instrumentals, record vocals,
+// split / move / trim clips, voice effects + auto-tune per track, mix, export.
+import {
+  audio, liveMaster, makeOut, offline, voiceChain, VOICE_FX, TUNE_STYLES, processVoice, encodeWav,
+  analyseSong, cleanVoice, peaksOf, recorderNode, store, load, bufferToStore, bufferFromStore, NOTE_NAMES, playPad, INSTRUMENTS, sends,
+} from './engine.js';
+import { micPanel } from './app.js';
+import { L, ic, setL } from './icons.js';
+
+const COLORS = ['#5b86ff', '#ff5d73', '#7ee0a1', '#ffb347', '#b07cff', '#5fd0c9', '#ff7aa8', '#ffd36b'];
+const KIND_ICON = { beat: 'drum', voice: 'mic', keys: 'piano', audio: 'music' };
+const HEAD = 196; // width of the track headers (px)
+let uid = 0;
+const newId = (p) => `${p}${Date.now().toString(36)}${(uid += 1).toString(36)}`;
+const fmtTime = (t) => `${t < 0 ? '-' : ''}${Math.floor(Math.abs(t) / 60)}:${(Math.abs(t) % 60).toFixed(1).padStart(4, '0')}`;
+const cleanName = (n) => n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').slice(0, 40) || 'Audio';
+
+export function songView(app) {
+  const { h, toast } = app;
+  const bufs = new Map(); // bufId -> AudioBuffer (original audio)
+  const peakCache = new Map();
+  const procCache = new Map(); // `${bufId}|${key}` -> processed AudioBuffer
+  const procJobs = new Map();
+  const busy = new Map(); // trackId -> progress 0..1
+  let project = { tracks: [] };
+  let sel = { track: null, clip: null };
+  let pos = 0;
+  let pps = 40;
+  const undoStack = [];
+  const redoStack = [];
+  const remember = () => { undoStack.push(JSON.stringify(project)); if (undoStack.length > 80) undoStack.shift(); redoStack.length = 0; };
+
+  const trackById = (id) => project.tracks.find((t) => t.id === id) || null;
+  const clipById = (id) => {
+    for (const t of project.tracks) { const c = t.clips.find((x) => x.id === id); if (c) return [t, c]; }
+    return [null, null];
+  };
+  const songEnd = () => Math.max(0, ...project.tracks.flatMap((t) => t.clips.map((c) => c.start + c.dur)));
+  const beatSec = () => 60 / app.settings.bpm;
+  const barSec = () => beatSec() * 4;
+  const snapT = (t) => (app.settings.snap ? Math.round(t / (beatSec() / 4)) * (beatSec() / 4) : t);
+
+  // ---------------------------------------------------- processed audio
+  const procKey = (t) => {
+    const shift = VOICE_FX[t.fx]?.shift || 0;
+    if ((t.tune || 'off') === 'off' && !shift) return null;
+    return `${t.tune || 'off'}|${shift}|${app.settings.key}|${app.settings.scale}`;
+  };
+  const clipBuf = (t, c) => {
+    const k = procKey(t);
+    return (k && procCache.get(`${c.bufId}|${k}`)) || bufs.get(c.bufId);
+  };
+  async function prepare(t) {
+    const k = procKey(t);
+    if (!k) return;
+    const todo = [...new Set(t.clips.map((c) => c.bufId))].filter((b) => bufs.has(b) && !procCache.has(`${b}|${k}`));
+    if (!todo.length) return;
+    const jobKey = `${t.id}|${k}`;
+    if (procJobs.has(jobKey)) return procJobs.get(jobKey);
+    const [tune, shift] = k.split('|');
+    const job = (async () => {
+      busy.set(t.id, 0);
+      renderHeads();
+      for (let i = 0; i < todo.length; i += 1) {
+        const out = await processVoice(bufs.get(todo[i]), {
+          key: app.settings.key, scale: app.settings.scale, style: tune, shift: Number(shift),
+          onProgress: (p) => { busy.set(t.id, (i + p) / todo.length); renderHeads(); },
+        });
+        procCache.set(`${todo[i]}|${k}`, out);
+      }
+      busy.delete(t.id);
+      procJobs.delete(jobKey);
+      renderHeads();
+      if (live && !rec) play(now()); // hear the change straight away
+    })();
+    procJobs.set(jobKey, job);
+    return job;
+  }
+  const prepareAll = () => project.tracks.forEach((t) => prepare(t));
+  app.onChange((patch) => {
+    if ('key' in patch || 'scale' in patch) prepareAll();
+    if ('bpm' in patch || 'snap' in patch) render();
+  });
+
+  // ---------------------------------------------------------- saving
+  let saveTimer = 0;
+  const save = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => store('project', JSON.parse(JSON.stringify(project))), 400);
+  };
+  const saveBuf = (id) => store(`buf:${id}`, bufferToStore(bufs.get(id)));
+  async function restore() {
+    const p = await load('project');
+    if (!p?.tracks?.length) return;
+    for (const t of p.tracks) {
+      for (const c of t.clips) {
+        if (!bufs.has(c.bufId)) { const b = bufferFromStore(await load(`buf:${c.bufId}`)); if (b) bufs.set(c.bufId, b); }
+      }
+      t.clips = t.clips.filter((c) => bufs.has(c.bufId));
+    }
+    project = p;
+    render();
+    prepareAll();
+  }
+
+  // ---------------------------------------------------------- tracks
+  function addTrack({ name, kind = 'audio', fx = 'clean', tune = 'off' }) {
+    const n = project.tracks.filter((t) => t.kind === kind).length + 1;
+    const t = { id: newId('t'), name: name || `${kind === 'voice' ? 'Voice' : kind === 'keys' ? 'Keys' : kind === 'beat' ? 'Beat' : 'Audio'} ${n}`, kind, color: COLORS[project.tracks.length % COLORS.length], vol: kind === 'voice' ? 1 : 0.85, pan: 0, mute: false, solo: false, fx, tune, clips: [] };
+    project.tracks.push(t);
+    return t;
+  }
+  // used by Beat maker / Keys to drop audio into the song
+  function addBuffer(buffer, { name, kind = 'audio', fx = 'clean', at = null, track = null } = {}) {
+    remember();
+    const bufId = newId('b');
+    bufs.set(bufId, buffer);
+    saveBuf(bufId);
+    const t = track || addTrack({ name, kind, fx });
+    const start = at ?? (project.tracks.some((x) => x.clips.length) ? Math.max(0, pos) : 0);
+    const c = { id: newId('c'), bufId, start, offset: 0, dur: buffer.duration, name: name || t.name };
+    t.clips.push(c);
+    sel = { track: t.id, clip: c.id };
+    render();
+    save();
+    return { track: t, clip: c };
+  }
+  function clearRange(t, a, b) {
+    const out = [];
+    for (const c of t.clips) {
+      const s = c.start;
+      const e = c.start + c.dur;
+      if (e <= a || s >= b) { out.push(c); continue; }
+      if (s < a) out.push({ ...c, id: newId('c'), dur: a - s, fo: 0 });
+      if (e > b) out.push({ ...c, id: newId('c'), start: b, offset: c.offset + (b - s), dur: e - b, fi: 0 });
+    }
+    t.clips = out;
+  }
+
+  // ---------------------------------------------------- audio graph
+  function buildGraph(ctx, out, from, when) {
+    const anySolo = project.tracks.some((t) => t.solo);
+    const sources = [];
+    for (const t of project.tracks) {
+      if (t.mute || (anySolo && !t.solo) || !t.clips.length) continue;
+      const vc = voiceChain(ctx, t.fx || 'clean');
+      const g = ctx.createGain();
+      g.gain.value = t.vol ?? 1;
+      const p = ctx.createStereoPanner();
+      p.pan.value = t.pan || 0;
+      vc.output.connect(g).connect(p).connect(out);
+      if (t.rev || t.echo) { const fx = sends(ctx, t.rev, t.echo, app.settings.bpm); vc.output.connect(fx.input); fx.output.connect(g); }
+      for (const c of t.clips) {
+        const buf = clipBuf(t, c);
+        if (!buf || c.start + c.dur <= from + 0.001) continue;
+        const skip = Math.max(0, from - c.start);
+        const at = when + Math.max(0, c.start - from);
+        const len = c.dur - skip;
+        const s = ctx.createBufferSource();
+        s.buffer = buf;
+        const cg = ctx.createGain();
+        const fi = c.fi ? Math.min(c.fi, c.dur / 2) : 0.005;
+        const fo = c.fo ? Math.min(c.fo, c.dur / 2) : 0.005;
+        cg.gain.setValueAtTime(skip < fi ? skip / fi : 1, at);
+        if (skip < fi) cg.gain.linearRampToValueAtTime(1, at + (fi - skip));
+        const foStart = at + Math.max(fi - skip, len - fo, 0);
+        cg.gain.setValueAtTime(1, foStart);
+        cg.gain.linearRampToValueAtTime(0, at + len);
+        s.connect(cg).connect(vc.input);
+        s.start(at, c.offset + skip, len);
+        sources.push(s);
+      }
+    }
+    return sources;
+  }
+  function clicks(ctx, out, from, when, until) {
+    const b = beatSec();
+    for (let k = Math.ceil(from / b - 1e-6); k * b < until && k < 4000; k += 1) {
+      const t = when + (k * b - from);
+      const o = ctx.createOscillator();
+      o.frequency.value = ((k % 4) + 4) % 4 === 0 ? 1600 : 1000;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.35, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+      o.connect(g).connect(out);
+      o.start(t);
+      o.stop(t + 0.08);
+    }
+  }
+
+  // ---------------------------------------------------------- transport
+  let live = null; // { bus, sources, t0, pos0 }
+  let rec = null;
+  let raf = 0;
+  const now = () => (live ? live.pos0 + (audio().currentTime - live.t0) : pos);
+  function play(from = pos, { countFrom = null } = {}) {
+    stopPlayback(false);
+    const ctx = audio();
+    const bus = ctx.createGain();
+    bus.connect(liveMaster());
+    const when = ctx.currentTime + 0.08;
+    const start = countFrom ?? from;
+    const sources = buildGraph(ctx, bus, start, when);
+    const clickBus = ctx.createGain();
+    clickBus.gain.value = 0.7;
+    clickBus.connect(bus);
+    if (countFrom !== null) clicks(ctx, clickBus, start, when, from);
+    if (app.settings.metronome) clicks(ctx, clickBus, Math.max(start, countFrom !== null ? from : start), when + Math.max(0, (countFrom !== null ? from : start) - start), songEnd() + 120);
+    live = { bus, sources, t0: when, pos0: start, startedAt: from };
+    setL(playBtn, 'pause', 'Pause');
+    app.lp?.refresh();
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(tick);
+  }
+  function stopPlayback(keep = true) {
+    if (!live) return;
+    if (keep) pos = Math.max(0, now());
+    for (const s of live.sources) { try { s.stop(); } catch { /* fine */ } }
+    live.bus.disconnect();
+    live = null;
+    setL(playBtn, 'play', 'Play');
+    app.lp?.refresh();
+    drawPlayhead();
+  }
+  function tick() {
+    if (!live) return;
+    const t = now();
+    if (!rec && songEnd() > 0 && t > songEnd() + 0.4) {
+      const back = live.startedAt;
+      stopPlayback(false);
+      pos = back;
+      drawPlayhead();
+      return;
+    }
+    drawPlayhead(t);
+    if (rec?.el) rec.el.style.width = `${Math.max(2, (t - rec.punch) * pps)}px`;
+    raf = requestAnimationFrame(tick);
+  }
+  const togglePlay = () => { if (rec) return stopRecording(); if (live) stopPlayback(); else play(pos); };
+
+  // ---------------------------------------------------------- recording
+  async function startRecording() {
+    if (rec) return;
+    if (!(await app.mic.ensure())) return;
+    micBox.refresh();
+    const ctx = audio();
+    let node;
+    try { node = await recorderNode(ctx); } catch {
+      toast('This browser can’t record here. Try Chrome, Edge or Safari 15+.');
+      return;
+    }
+    let t = trackById(sel.track);
+    let created = false;
+    if (!t || t.kind !== 'voice') { t = addTrack({ kind: 'voice', fx: 'studio' }); created = true; }
+    sel = { track: t.id, clip: null };
+    const punch = Math.max(0, pos);
+    const chunks = [];
+    node.port.onmessage = (e) => chunks.push(e.data);
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    app.mic.input.connect(node);
+    node.connect(sink).connect(ctx.destination);
+    rec = { node, sink, chunks, track: t.id, created, punch, el: null };
+    render();
+    const lane = tl.querySelector(`[data-lane="${t.id}"]`);
+    if (lane) { rec.el = h('div', { class: 'ms-clip rec', style: `left:${punch * pps}px;width:2px` }, h('span', { class: 'ms-clip-name' }, 'Recording…')); lane.append(rec.el); }
+    setL(recBtn, 'stop', 'Stop');
+    recBtn.classList.add('recording');
+    app.mic.monitor(app.settings.monitor);
+    play(punch, { countFrom: app.settings.countIn ? punch - barSec() : null });
+  }
+  async function stopRecording() {
+    const r = rec;
+    if (!r) return;
+    r.node.port.postMessage('stop');
+    await new Promise((res) => setTimeout(res, 160));
+    const snap = live ? { t0: live.t0, pos0: live.pos0 } : null;
+    stopPlayback(false);
+    rec = null;
+    pos = r.punch;
+    setL(recBtn, 'record', 'Record');
+    recBtn.classList.remove('recording');
+    try { app.mic.input?.disconnect(r.node); } catch { /* already gone */ }
+    r.node.disconnect();
+    const ctx = audio();
+    const total = r.chunks.reduce((n, ch) => n + ch.d.reduce((m, a) => m + a.length, 0), 0);
+    const t = trackById(r.track);
+    if (!t) { render(); return; }
+    if (!snap || total < ctx.sampleRate * 0.4) {
+      if (r.created && t && !t.clips.length) project.tracks = project.tracks.filter((x) => x !== t);
+      render();
+      toast('Recording too short — nothing added.');
+      return;
+    }
+    const data = new Float32Array(total);
+    let o = 0;
+    for (const ch of r.chunks) for (const a of ch.d) { data.set(a, o); o += a.length; }
+    const comp = (ctx.outputLatency || ctx.baseLatency || 0) + app.mic.inputLatency() + app.settings.latencyMs / 1000;
+    let start = snap.pos0 + (r.chunks[0].t - snap.t0) - comp;
+    let offset = 0;
+    if (start < r.punch) { offset = r.punch - start; start = r.punch; }
+    const buf = new AudioBuffer({ length: total, numberOfChannels: 1, sampleRate: ctx.sampleRate });
+    buf.copyToChannel(data, 0);
+    if (app.settings.cleanUp) cleanVoice(buf);
+    if (offset >= buf.duration - 0.2) { render(); toast('Recording too short — nothing added.'); return; }
+    remember();
+    const bufId = newId('b');
+    bufs.set(bufId, buf);
+    saveBuf(bufId);
+    const c = { id: newId('c'), bufId, start, offset, dur: buf.duration - offset, name: `Take ${t.clips.length + 1}` };
+    clearRange(t, c.start, c.start + c.dur); // like punch-in: the new take replaces what was there
+    t.clips.push(c);
+    sel = { track: t.id, clip: c.id };
+    render();
+    save();
+    prepare(t);
+    toast('Take saved. Press Play to hear it — not happy? Record that part again.');
+  }
+  // what you hear in the headphones while singing (optionally with the track's effect)
+  let mon = null;
+  app.song = {
+    addBuffer,
+    position: () => (live ? now() : pos),
+    isPlaying: () => Boolean(live),
+    play: (from) => { if (rec) return null; play(from ?? pos); return live && { t0: live.t0, pos0: live.pos0 }; },
+    stop: () => stopPlayback(),
+    record: () => (rec ? stopRecording() : startRecording()),
+    songEnd,
+    monitorInput() {
+      const t = trackById(sel.track);
+      const fx = app.settings.monitorFx ? (t?.kind === 'voice' ? t.fx : 'studio') : 'clean';
+      if (!mon || mon.fx !== fx) {
+        mon?.chain.output.disconnect();
+        const chainNodes = voiceChain(audio(), fx);
+        chainNodes.output.connect(liveMaster());
+        mon = { fx, chain: chainNodes };
+      }
+      return mon.chain.input;
+    },
+  };
+
+  // ---------------------------------------------------------- import
+  const fileIn = h('input', { type: 'file', accept: 'audio/*,video/mp4,video/webm,video/quicktime', multiple: true, hidden: true });
+  fileIn.addEventListener('change', async () => {
+    const files = [...fileIn.files];
+    fileIn.value = '';
+    for (const f of files) await importFile(f);
+  });
+  async function importFile(file) {
+    toast(`Opening ${file.name}…`);
+    let buf;
+    try { buf = await audio().decodeAudioData(await file.arrayBuffer()); } catch {
+      toast(`Couldn’t read ${file.name}. Try an MP3 or WAV.`);
+      return;
+    }
+    const first = !project.tracks.some((t) => t.clips.length);
+    const added = addBuffer(buf, { name: cleanName(file.name), kind: 'beat', at: first ? 0 : Math.max(0, pos) });
+    if (first) suggestKeyTempo(buf);
+    toast('Imported. Want only the beat or only the vocals? Press “Separate / remove vocals” under the timeline.');
+    void added;
+  }
+  async function suggestKeyTempo(buf) {
+    suggest.replaceChildren(h('span', {}, L('search', 'Listening to the beat to find its key and tempo…')));
+    suggest.hidden = false;
+    const r = await analyseSong(buf);
+    const label = `${NOTE_NAMES[r.key]} ${r.scale} · ${r.bpm} BPM`;
+    suggest.replaceChildren(
+      h('span', {}, ...L('target', 'This beat sounds like '), h('b', {}, label), r.bpm < 100 ? ` (or ${r.bpm * 2} BPM)` : ''),
+      h('button', { class: 'btn small primary', type: 'button', onclick: () => { app.set({ key: r.key, scale: r.scale, bpm: r.bpm }); suggest.hidden = true; toast(`Song set to ${label}`); } }, 'Use these'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { suggest.hidden = true; } }, 'Ignore'),
+      h('span', { class: 'hint' }, 'Auto-tune uses the key, so it should match the beat. If auto-tune sounds wrong, try the relative key (e.g. C major ↔ A minor) at the top.'),
+    );
+  }
+
+  // ---------------------------------------------------------- editing
+  function selectedClip() { const [t, c] = clipById(sel.clip); return c ? { t, c } : null; }
+  function splitClip() {
+    const s = selectedClip();
+    const at = now();
+    const target = s && at > s.c.start + 0.02 && at < s.c.start + s.c.dur - 0.02 ? s
+      : (() => { // no clip selected: split the clip under the playhead on the selected track
+        const t = trackById(sel.track);
+        const c = t?.clips.find((x) => at > x.start + 0.02 && at < x.start + x.dur - 0.02);
+        return c ? { t, c } : null;
+      })();
+    if (!target) return toast('Put the playhead (tap the timeline) on a clip, then press Split.');
+    remember();
+    const { t, c } = target;
+    const left = { ...c, dur: at - c.start, fo: 0 };
+    const right = { ...c, id: newId('c'), start: at, offset: c.offset + (at - c.start), dur: c.start + c.dur - at, fi: 0 };
+    t.clips.splice(t.clips.indexOf(c), 1, left, right);
+    sel = { track: t.id, clip: right.id };
+    render();
+    save();
+  }
+  function deleteClip() {
+    const s = selectedClip();
+    if (!s) return toast('Tap a clip first.');
+    remember();
+    s.t.clips = s.t.clips.filter((c) => c !== s.c);
+    sel.clip = null;
+    render();
+    save();
+  }
+  function duplicateClip() {
+    const s = selectedClip();
+    if (!s) return;
+    remember();
+    const c = { ...s.c, id: newId('c'), start: s.c.start + s.c.dur };
+    s.t.clips.push(c);
+    sel.clip = c.id;
+    render();
+    save();
+  }
+  function undo() {
+    if (!undoStack.length) return;
+    redoStack.push(JSON.stringify(project));
+    project = JSON.parse(undoStack.pop());
+    render();
+    save();
+  }
+  function redo() {
+    if (!redoStack.length) return;
+    undoStack.push(JSON.stringify(project));
+    project = JSON.parse(redoStack.pop());
+    render();
+    save();
+  }
+
+  // ---------------------------------------------------------- export
+  async function renderMix() {
+    const end = songEnd();
+    if (!end) { toast('Add or record something first.'); return null; }
+    exportNote.textContent = 'Preparing effects…';
+    await Promise.all(project.tracks.map((t) => prepare(t)));
+    const make = async (rate) => {
+      exportNote.textContent = 'Mixing your song…';
+      const ctx = offline(end + 2.5, rate);
+      const out = makeOut(ctx);
+      buildGraph(ctx, out, 0, 0);
+      return encodeWav(await ctx.startRendering());
+    };
+    let wav = await make(44100);
+    if (wav.size > 45 * 1024 * 1024) wav = await make(32000); // keeps long songs under the upload limit
+    exportNote.textContent = '';
+    return wav;
+  }
+  const songName = () => project.title || `My song ${new Date().toISOString().slice(0, 10)}`;
+
+  // ---------------------------------------------------------- UI
+  const playBtn = h('button', { class: 'btn primary', type: 'button', onclick: togglePlay, title: 'Play / pause (Space)' }, L('play', 'Play'));
+  const recBtn = h('button', { class: 'btn ms-rec', type: 'button', onclick: () => (rec ? stopRecording() : startRecording()), title: 'Record your voice (R)' }, L('record', 'Record'));
+  const timeOut = h('span', { class: 'ms-time' });
+  const tbtn = (label, title, onclick, cls = 'btn small') => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick }, label);
+  const toggle = (key, label, title) => {
+    const c = h('input', { type: 'checkbox' });
+    c.checked = Boolean(app.settings[key]);
+    c.addEventListener('change', () => { app.set({ [key]: c.checked }); if (live && !rec) play(now()); });
+    app.onChange((p) => { if (key in p) c.checked = Boolean(app.settings[key]); });
+    return h('label', { class: 'check', title }, c, label);
+  };
+  const zoomTo = (z) => {
+    const t = live ? now() : pos;
+    const x = HEAD + t * pps - tl.scrollLeft;
+    pps = Math.min(400, Math.max(6, z));
+    render();
+    tl.scrollLeft = HEAD + t * pps - x;
+  };
+  const transport = h('div', { class: 'ms-transport' },
+    tbtn(L('skipback'), 'Back to start (Home)', () => { pos = 0; if (live) play(0); drawPlayhead(); tl.scrollLeft = 0; }),
+    playBtn, recBtn, timeOut,
+    h('span', { class: 'ms-sep' }),
+    tbtn(L('undo'), 'Undo (Ctrl+Z)', undo), tbtn(L('redo'), 'Redo (Ctrl+Y)', redo),
+    h('span', { class: 'ms-sep' }),
+    toggle('metronome', 'Click', 'Metronome'),
+    toggle('snap', 'Snap', 'Clips snap to the beat grid when you drag them'),
+    h('span', { class: 'ms-zoom' }, tbtn(L('zoomout'), 'Zoom out', () => zoomTo(pps / 1.5)), tbtn(L('zoomin'), 'Zoom in', () => zoomTo(pps * 1.5)), tbtn(L('fit', 'Fit'), 'Fit the whole song', () => zoomTo((tl.clientWidth - HEAD - 20) / Math.max(10, songEnd() + 4)))),
+  );
+  const addBar = h('div', { class: 'ms-addbar' },
+    tbtn(L('import', 'Import song / instrumental'), 'MP3, WAV, M4A… (several at once is fine)', () => fileIn.click(), 'btn small primary'),
+    tbtn(L('mic', 'New voice track'), 'Add an empty track to record on', () => { remember(); const t = addTrack({ kind: 'voice', fx: 'studio' }); sel = { track: t.id, clip: null }; render(); save(); }),
+    tbtn(L('drum', 'Make a beat'), 'Open the Beat maker', () => app.go('beats')),
+    tbtn(L('piano', 'Add keys / melody'), 'Open the Keys', () => app.go('keys')),
+    fileIn);
+  const suggest = h('div', { class: 'ms-suggest', hidden: true });
+  const tl = h('div', { class: 'ms-tl', tabindex: '-1' });
+  // ---------------------------------------------- separate a song into parts
+  const STEMS = {
+    instrumental: 'Remove vocals (instrumental)',
+    vocals: 'Vocals only (acapella)',
+    drums: 'Drums only',
+    nodrums: 'Remove drums',
+    bass: 'Bass only',
+    music: 'Music only (no vocals, no drums)',
+  };
+  const sepBox = h('div', { class: 'ms-sep', hidden: true });
+  function openSeparate(t, c) {
+    const mute = h('input', { type: 'checkbox', checked: true });
+    const status = h('span', { class: 'muted small', role: 'status' });
+    const bar = h('div', { class: 'progress', hidden: true }, h('i'));
+    const run = async (stem, btn) => {
+      sepBox.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      bar.hidden = false;
+      status.textContent = `${STEMS[stem]}… this can take a little while for a full song.`;
+      try {
+        const buf = bufs.get(c.bufId);
+        const L = buf.getChannelData(0).slice();
+        const R = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice();
+        const worker = new Worker('/js/music/separate-worker.js');
+        const res = await new Promise((resolve, reject) => {
+          worker.onmessage = (e) => {
+            if (e.data.progress !== undefined) bar.firstChild.style.width = `${Math.round(e.data.progress * 100)}%`;
+            else resolve(e.data);
+          };
+          worker.onerror = (e) => reject(new Error(e.message || 'worker failed'));
+          worker.postMessage({ L, R, sr: buf.sampleRate, stem }, [L.buffer, R.buffer]);
+        });
+        worker.terminate();
+        const out = new AudioBuffer({ length: buf.length, numberOfChannels: 2, sampleRate: buf.sampleRate });
+        out.copyToChannel(res.L, 0);
+        out.copyToChannel(res.R, 1);
+        remember();
+        const bufId = newId('b');
+        bufs.set(bufId, out);
+        saveBuf(bufId);
+        const nt = addTrack({ name: `${STEMS[stem].replace(/ \(.*\)/, '')} – ${t.name}`.slice(0, 30), kind: stem === 'vocals' ? 'voice' : 'beat', fx: 'clean' });
+        project.tracks.splice(project.tracks.indexOf(nt), 1);
+        project.tracks.splice(project.tracks.indexOf(t) + 1, 0, nt);
+        nt.clips.push({ ...c, id: newId('c'), bufId, name: STEMS[stem] });
+        if (mute.checked) t.mute = true;
+        sel = { track: nt.id, clip: null };
+        sepBox.hidden = true;
+        render();
+        save();
+        toast(res.stereo ? `Done — “${STEMS[stem]}” is on a new track${mute.checked ? ' (the original is muted)' : ''}.` : 'Done, but this file is mono (no left/right), so vocals can’t be separated well. Drums/bass work best on mono files.');
+      } catch (e) {
+        status.textContent = `Couldn’t separate: ${e.message}`;
+        sepBox.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+        bar.hidden = true;
+      }
+    };
+    sepBox.replaceChildren(
+      h('div', { class: 'ms-sep-head' }, h('b', {}, L('layers', `Separate “${c.name || t.name}”`)), tbtn(L('x'), 'Close', () => { sepBox.hidden = true; })),
+      h('p', { class: 'hint' }, 'Pick what you want to keep. The result goes on a new track at the same place, so you can still mix them. Best on stereo songs from streaming/MP3; it’s done on this device and nothing is uploaded.'),
+      h('div', { class: 'ms-chips' }, ...Object.entries(STEMS).map(([id, name]) => h('button', { type: 'button', class: 'ms-chip', onclick: (e) => run(id, e.target) }, name))),
+      h('label', { class: 'check' }, mute, 'Mute the original track'),
+      bar, status);
+    sepBox.hidden = false;
+  }
+
+  const clipBar = h('div', { class: 'ms-clipbar' });
+  const insp = h('div', { class: 'ms-insp' });
+  const exportNote = h('span', { class: 'muted small', role: 'status' });
+  const micBox = micPanel(app);
+  const exportBar = h('div', { class: 'ms-export' },
+    tbtn(L('send', 'Publish as a new track'), 'Mix the song and open it in “New recording” so you can publish it', async (e) => {
+      e.target.disabled = true;
+      try { const wav = await renderMix(); if (wav) app.useFile(new File([wav], `${songName()}.wav`, { type: 'audio/wav' })); } finally { e.target.disabled = false; }
+    }, 'btn primary'),
+    tbtn(L('download', 'Download (WAV)'), 'Save the mixed song to this device', async (e) => {
+      e.target.disabled = true;
+      try {
+        const wav = await renderMix();
+        if (wav) { const a = h('a', { href: URL.createObjectURL(wav), download: `${songName()}.wav` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); }
+      } finally { e.target.disabled = false; }
+    }),
+    tbtn(L('trash', 'New project'), 'Start again with an empty song', async () => {
+      if (!confirm('Start a new song? The current one will be removed from this browser (download it first if you want to keep it).')) return;
+      stopPlayback(false);
+      const ids = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.bufId)));
+      remember();
+      project = { tracks: [] };
+      pos = 0;
+      for (const id of ids) store(`buf:${id}`, undefined);
+      undoStack.length = 0;
+      render();
+      save();
+    }, 'btn small danger'),
+    exportNote);
+
+  function drawPlayhead(t = live ? now() : pos) {
+    const ph = tl.querySelector('.ms-playhead');
+    if (ph) ph.style.transform = `translateX(${HEAD + Math.max(0, t) * pps}px)`;
+    const bar = Math.floor(Math.max(0, t) / barSec()) + 1;
+    const beat = Math.floor((Math.max(0, t) % barSec()) / beatSec()) + 1;
+    timeOut.textContent = `${fmtTime(t)}  ·  bar ${bar}.${beat}`;
+    if (live) {
+      const x = HEAD + t * pps;
+      if (x > tl.scrollLeft + tl.clientWidth - 40) tl.scrollLeft = x - HEAD - 40;
+      else if (x < tl.scrollLeft + HEAD) tl.scrollLeft = Math.max(0, x - HEAD - 40);
+    }
+  }
+
+  function drawClip(canvas, c, color) {
+    const buf = bufs.get(c.bufId);
+    if (!buf) return;
+    if (!peakCache.has(c.bufId)) peakCache.set(c.bufId, peaksOf(buf));
+    const pk = peakCache.get(c.bufId);
+    const w = Math.min(8000, Math.max(1, Math.round(c.dur * pps)));
+    const hh = 44;
+    canvas.width = w;
+    canvas.height = hh;
+    const g = canvas.getContext('2d');
+    g.fillStyle = color;
+    for (let x = 0; x < w; x += 1) {
+      const i0 = Math.floor((c.offset + (x / w) * c.dur) * 100);
+      const i1 = Math.max(i0 + 1, Math.floor((c.offset + ((x + 1) / w) * c.dur) * 100));
+      let m = 0;
+      for (let i = i0; i < i1 && i < pk.length; i += 1) if (pk[i] > m) m = pk[i];
+      const bh = Math.max(1, m * (hh - 4));
+      g.fillRect(x, hh / 2 - bh / 2, 1, bh);
+    }
+  }
+
+  // ---- clip dragging: move, or trim with the edges
+  function clipPointer(e, t, c, el) {
+    e.stopPropagation();
+    const edge = e.target.dataset.edge || null;
+    const x0 = e.clientX;
+    const orig = { ...c };
+    const before = JSON.stringify(project);
+    const bufDur = bufs.get(c.bufId)?.duration || c.offset + c.dur;
+    let moved = false;
+    try { el.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    const move = (ev) => {
+      const dx = ev.clientX - x0;
+      if (!moved && Math.abs(dx) < 4) return;
+      moved = true;
+      const d = dx / pps;
+      if (edge === 'l') {
+        const ns = Math.min(orig.start + orig.dur - 0.05, Math.max(orig.start - orig.offset, snapT(orig.start + d), 0));
+        c.offset = orig.offset + (ns - orig.start);
+        c.dur = orig.dur - (ns - orig.start);
+        c.start = ns;
+      } else if (edge === 'r') {
+        c.dur = Math.min(bufDur - c.offset, Math.max(0.05, snapT(orig.start + orig.dur + d) - orig.start));
+      } else c.start = Math.max(0, snapT(orig.start + d));
+      el.style.left = `${c.start * pps}px`;
+      el.style.width = `${c.dur * pps}px`;
+    };
+    const up = (ev) => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      if (moved) {
+        undoStack.push(before);
+        redoStack.length = 0;
+        save();
+      } else {
+        const r = el.getBoundingClientRect();
+        pos = c.start + ((ev.clientX - r.left) / r.width) * c.dur;
+        if (live) play(pos);
+      }
+      sel = { track: t.id, clip: c.id };
+      render();
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  }
+
+  function seekFromEvent(e, el) {
+    const r = el.getBoundingClientRect();
+    pos = Math.max(0, (e.clientX - r.left) / pps);
+    if (live && !rec) play(pos);
+    drawPlayhead();
+  }
+
+  function renderHeads() {
+    for (const t of project.tracks) {
+      const b = tl.querySelector(`[data-busy="${t.id}"]`);
+      if (b) b.textContent = busy.has(t.id) ? `Tuning… ${Math.round(busy.get(t.id) * 100)}%` : '';
+    }
+    const ib = insp.querySelector('.ms-insp-busy');
+    if (ib) ib.textContent = busy.has(sel.track) ? `Working on your voice… ${Math.round(busy.get(sel.track) * 100)}%` : '';
+  }
+
+  function render() {
+    const len = Math.max(60, songEnd() + 30, pos + 15);
+    const width = Math.ceil(len * pps);
+    const beatPx = beatSec() * pps;
+    const barPx = beatPx * 4;
+    const gridBg = `background-image: linear-gradient(to right, #ffffff14 1px, transparent 1px), linear-gradient(to right, #ffffff08 1px, transparent 1px); background-size: ${barPx}px 100%, ${beatPx}px 100%;`;
+    const ruler = h('div', { class: 'ms-ruler', style: `width:${width}px; ${gridBg}` });
+    const labelEvery = Math.max(1, Math.ceil(40 / barPx));
+    for (let b = 0; b * barSec() < len; b += labelEvery) ruler.append(h('span', { style: `left:${b * barPx}px` }, String(b + 1)));
+    ruler.addEventListener('pointerdown', (e) => {
+      ruler.setPointerCapture(e.pointerId);
+      seekFromEvent(e, ruler);
+      const mv = (ev) => seekFromEvent(ev, ruler);
+      ruler.addEventListener('pointermove', mv);
+      ruler.addEventListener('pointerup', () => ruler.removeEventListener('pointermove', mv), { once: true });
+    });
+
+    const rows = project.tracks.map((t) => {
+      const lane = h('div', { class: 'ms-lane', 'data-lane': t.id, style: `width:${width}px; ${gridBg}` });
+      lane.addEventListener('pointerdown', (e) => {
+        if (e.target !== lane) return;
+        sel = { track: t.id, clip: null };
+        seekFromEvent(e, lane);
+        render();
+      });
+      for (const c of t.clips) {
+        const canvas = h('canvas', { class: 'ms-wave' });
+        const el = h('div', {
+          class: `ms-clip${sel.clip === c.id ? ' sel' : ''}${c.fi ? ' fi' : ''}${c.fo ? ' fo' : ''}`,
+          style: `left:${c.start * pps}px;width:${c.dur * pps}px;--c:${t.color}`,
+          title: `${c.name || t.name} · ${fmtTime(c.start)} – ${fmtTime(c.start + c.dur)}`,
+        }, canvas, h('span', { class: 'ms-clip-name' }, c.name || t.name), h('i', { class: 'ms-edge l', 'data-edge': 'l' }), h('i', { class: 'ms-edge r', 'data-edge': 'r' }));
+        drawClip(canvas, c, t.color);
+        el.addEventListener('pointerdown', (e) => clipPointer(e, t, c, el));
+        lane.append(el);
+      }
+      const ctl = (label, title, on, fn) => h('button', { class: `ms-tbtn${on ? ' on' : ''}`, type: 'button', title, 'aria-pressed': String(Boolean(on)), onclick: (e) => { e.stopPropagation(); fn(); } }, label);
+      const vol = h('input', { type: 'range', min: '0', max: '1.5', step: '0.01', value: String(t.vol ?? 1), 'aria-label': `${t.name} volume`, title: 'Volume' });
+      vol.addEventListener('input', () => { t.vol = Number(vol.value); save(); });
+      vol.addEventListener('change', () => { if (live && !rec) play(now()); });
+      const headEl = h('div', { class: `ms-head${sel.track === t.id ? ' sel' : ''}`, style: `--c:${t.color}`, onclick: () => { sel = { track: t.id, clip: sel.clip && trackById(sel.track) === t ? sel.clip : null }; render(); } },
+        h('div', { class: 'ms-head-top' },
+          h('span', { class: 'ms-name' }, ic(KIND_ICON[t.kind] || 'music'), t.name),
+          ctl('M', 'Mute', t.mute, () => { t.mute = !t.mute; save(); render(); if (live && !rec) play(now()); }),
+          ctl('S', 'Solo (only this track)', t.solo, () => { t.solo = !t.solo; save(); render(); if (live && !rec) play(now()); })),
+        h('div', { class: 'ms-head-sub' },
+          h('span', { class: 'ms-fxtag' }, [VOICE_FX[t.fx]?.name, t.tune && t.tune !== 'off' ? 'Auto-tune' : null].filter((x) => x && x !== 'Clean (no effect)').join(' + ') || 'No effects'),
+          h('span', { class: 'ms-busy', 'data-busy': t.id })),
+        vol);
+      return h('div', { class: 'ms-row' }, headEl, lane);
+    });
+    const corner = h('div', { class: 'ms-corner' }, 'Bars');
+    const grid = h('div', { class: 'ms-grid', style: `width:${HEAD + width}px` },
+      h('div', { class: 'ms-row ms-ruler-row' }, corner, ruler),
+      ...rows,
+      rows.length ? null : h('div', { class: 'ms-empty' },
+        h('p', {}, h('b', {}, 'Start your song'), ' — import a downloaded instrumental, make a beat, or just press Record.'),
+        h('div', { class: 'form-actions' },
+          tbtn(L('import', 'Import instrumental'), 'MP3 / WAV / M4A', () => fileIn.click(), 'btn primary'),
+          tbtn(L('drum', 'Make a beat'), '', () => app.go('beats'), 'btn'),
+          tbtn(L('record', 'Just record'), '', () => startRecording(), 'btn'))),
+      h('div', { class: 'ms-playhead' }));
+    const keepScroll = tl.scrollLeft;
+    tl.replaceChildren(grid);
+    tl.scrollLeft = keepScroll;
+    drawPlayhead();
+    renderHeads();
+    renderClipBar();
+    renderInspector();
+  }
+
+  function renderClipBar() {
+    const s = selectedClip();
+    clipBar.hidden = !s;
+    if (!s) return;
+    const { t, c } = s;
+    const fade = (key, label) => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = Boolean(c[key]);
+      cb.addEventListener('change', () => { remember(); c[key] = cb.checked ? (key === 'fi' ? 1 : 2) : 0; save(); render(); });
+      return h('label', { class: 'check' }, cb, label);
+    };
+    const nameIn = h('input', { class: 'ms-inline', value: c.name || '', 'aria-label': 'Clip name', maxlength: '40' });
+    nameIn.addEventListener('change', () => { c.name = nameIn.value.trim(); save(); render(); });
+    clipBar.replaceChildren(
+      h('span', { class: 'ms-clipinfo' }, nameIn, ` ${fmtTime(c.start)} – ${fmtTime(c.start + c.dur)} (${c.dur.toFixed(1)} s)`),
+      tbtn(L('scissors', 'Split'), 'Split at the playhead (S)', splitClip),
+      tbtn(L('trash', 'Delete'), 'Delete this clip (Delete key)', deleteClip, 'btn small danger'),
+      tbtn(L('copy', 'Duplicate'), 'Copy it right after itself (great for loops)', duplicateClip),
+      fade('fi', 'Fade in'), fade('fo', 'Fade out'),
+      tbtn(L('layers', 'Separate / remove vocals'), 'Keep only the vocals, drums, bass or music of this clip', () => openSeparate(t, c), 'btn small primary'),
+      t.kind !== 'voice' ? tbtn(L('search', 'Find key & tempo'), 'Listen to this clip and suggest the song key and BPM', () => suggestKeyTempo(bufs.get(c.bufId))) : null,
+      tbtn(L('x'), 'Deselect', () => { sel.clip = null; render(); }),
+    );
+  }
+
+  function renderInspector() {
+    const t = trackById(sel.track);
+    insp.hidden = !t;
+    if (!t) return;
+    const chips = (list, value, onPick) => h('div', { class: 'ms-chips' }, ...Object.entries(list).map(([id, v]) => h('button', {
+      type: 'button', class: `ms-chip${value === id ? ' on' : ''}`, 'aria-pressed': String(value === id),
+      onclick: () => onPick(id),
+    }, v.name)));
+    const name = h('input', { class: 'ms-inline big', value: t.name, maxlength: '30', 'aria-label': 'Track name' });
+    name.addEventListener('change', () => { t.name = name.value.trim() || t.name; save(); render(); });
+    const pan = h('input', { type: 'range', min: '-1', max: '1', step: '0.05', value: String(t.pan || 0), 'aria-label': 'Left / right' });
+    pan.addEventListener('input', () => { t.pan = Number(pan.value); save(); });
+    pan.addEventListener('change', () => { if (live && !rec) play(now()); });
+    // hear a change straight away: restart, or start playing this track's first clip
+    const audition = () => {
+      if (rec) return;
+      if (live) return play(now());
+      const inClip = t.clips.some((c) => pos >= c.start && pos < c.start + c.dur);
+      if (!inClip && t.clips.length) pos = Math.min(...t.clips.map((c) => c.start));
+      if (t.clips.length) play(pos);
+    };
+    const amount = (key, label) => {
+      const r = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(t[key] || 0), 'aria-label': label });
+      r.addEventListener('input', () => { t[key] = Number(r.value); save(); });
+      r.addEventListener('change', () => { if (live && !rec) play(now()); });
+      return h('label', { class: 'ms-slider' }, label, r);
+    };
+    const set = (patch) => {
+      remember();
+      Object.assign(t, patch);
+      save();
+      render();
+      audition();
+      prepare(t);
+      if (app.settings.monitor) app.mic.monitor(true);
+    };
+    insp.replaceChildren(
+      h('div', { class: 'ms-insp-head' }, h('span', { class: 'ms-dot', style: `background:${t.color}` }), name,
+        h('span', { class: 'ms-insp-busy muted small', role: 'status' }),
+        tbtn(L('trash', 'Delete track'), 'Remove this track', () => {
+          if (t.clips.length && !confirm(`Delete the track “${t.name}”?`)) return;
+          remember();
+          project.tracks = project.tracks.filter((x) => x !== t);
+          sel = { track: null, clip: null };
+          render();
+          save();
+        }, 'btn small danger')),
+      h('div', { class: 'ms-insp-grid' },
+        h('div', {},
+          h('h4', {}, L('sliders', 'Sound / voice effect')),
+          chips(VOICE_FX, t.fx || 'clean', (id) => set({ fx: id })),
+          h('p', { class: 'hint' }, t.kind === 'voice' ? 'Start with “Studio vocal”. Effects never change your original recording — switch any time.' : 'Most beats sound best Clean. Try Lo-fi or Old radio for an intro.')),
+        h('div', {},
+          h('h4', {}, L('wand', 'Auto-tune')),
+          chips(TUNE_STYLES, t.tune || 'off', (id) => set({ tune: id })),
+          h('p', { class: 'hint' }, `Pulls your notes to the song key: `, h('b', {}, app.keyLabel()), '. Wrong-sounding? Import the beat first and press “Use these”, or change the key at the top.'),
+          h('h4', {}, 'Mix'),
+          h('label', { class: 'ms-slider' }, 'Left', pan, 'Right'),
+          amount('rev', 'Reverb'),
+          amount('echo', 'Echo'),
+          h('p', { class: 'hint' }, 'Volume is the slider on the track. Tip: voice a bit louder than the beat; extra takes (doubles) quieter and a little left/right.'))),
+    );
+    renderHeads();
+  }
+
+  // shortcuts
+  function key(e) {
+    const k = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    // with the dock open, the computer keyboard plays the instrument (Space still plays the song)
+    if (dockTab === 'pads' && k !== ' ' && !mod && app.view('beats').api.key(e)) return;
+    if (dockTab === 'keys' && k !== ' ' && !mod) { app.view('keys').key(e); return; }
+    let used = true;
+    if (k === ' ') togglePlay();
+    else if (k === 'r' && !mod) (rec ? stopRecording() : startRecording());
+    else if (k === 's' && !mod) splitClip();
+    else if ((k === 'delete' || k === 'backspace') && sel.clip) deleteClip();
+    else if (mod && k === 'z') (e.shiftKey ? redo : undo)();
+    else if (mod && k === 'y') redo();
+    else if (k === 'home') { pos = 0; if (live) play(0); drawPlayhead(); }
+    else if (k === 'arrowleft' || k === 'arrowright') { pos = Math.max(0, (live ? now() : pos) + (k === 'arrowleft' ? -1 : 1) * (e.shiftKey ? barSec() : beatSec())); if (live) play(pos); drawPlayhead(); }
+    else used = false;
+    if (used) e.preventDefault();
+  }
+  tl.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    zoomTo(pps * Math.exp(-e.deltaY * 0.004));
+  }, { passive: false });
+  // two-finger pinch on phones/tablets
+  const touches = new Map();
+  let pinch = null;
+  tl.addEventListener('touchstart', (e) => { if (e.touches.length === 2) pinch = { d: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), pps }; }, { passive: true });
+  tl.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    zoomTo(pinch.pps * (d / pinch.d));
+  }, { passive: true });
+  tl.addEventListener('touchend', () => { pinch = null; touches.clear(); });
+
+  // ------------------------------------------------ instrument dock
+  // Pads, Keys and the Beat maker slide up inside the Song, so you can play,
+  // record and add beats without changing tabs.
+  const dockBody = h('div', { class: 'ms-dock-body' });
+  const dockTabs = h('div', { class: 'ms-dock-tabs', role: 'tablist' });
+  const perfBtn = h('button', { class: 'btn small ms-rec', type: 'button', title: 'The song plays; everything you play on the pads / keys (screen, computer keys, Launchpad or Launchkey) becomes a new track' }, L('record', 'Record what I play'));
+  const dock = h('div', { class: 'ms-dock', hidden: true, role: 'region', 'aria-label': 'Instruments' },
+    h('div', { class: 'ms-dock-head' }, dockTabs, perfBtn,
+      h('button', { class: 'btn small', type: 'button', title: 'Make the panel smaller / bigger', onclick: () => dock.classList.toggle('small') }, L('down')),
+      h('button', { class: 'btn small', type: 'button', title: 'Close', onclick: () => closeDock() }, L('x'))),
+    dockBody);
+  let dockTab = null;
+  const DOCK = [['pads', 'grid', 'Pads'], ['keys', 'piano', 'Keys & guitar'], ['beat', 'drum', 'Beat maker']];
+  for (const [id, iconName, label] of DOCK) dockTabs.append(h('button', { type: 'button', role: 'tab', 'data-id': id, onclick: () => openDock(id) }, L(iconName, label)));
+  function openDock(id) {
+    dockTab = id;
+    const b = app.view('beats').api.parts;
+    const k = app.view('keys').api;
+    if (id === 'pads') dockBody.replaceChildren(b.padsPanel);
+    else if (id === 'keys') { dockBody.replaceChildren(k.parts.keysPanel, k.parts.chordsPanel); k.prepare(); }
+    else dockBody.replaceChildren(b.seqPanel);
+    dockTabs.querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.id === id)));
+    dock.hidden = false;
+    dock.classList.remove('small');
+    el.classList.add('dock-open');
+    dockBtn.classList.add('primary');
+  }
+  function closeDock() {
+    dock.hidden = true;
+    dockTab = null;
+    el.classList.remove('dock-open');
+    dockBtn.classList.remove('primary');
+    if (perf) stopPerf();
+  }
+  const dockBtn = h('button', { class: 'btn small', type: 'button', title: 'Open the pads, keyboard and beat maker right here', onclick: () => (dock.hidden ? openDock(dockTab || 'pads') : closeDock()) }, L('piano', 'Pads & keys'));
+
+  // ---- record what you play (pads + keys) into a new track
+  let perf = null;
+  app.emit = (ev) => {
+    if (!perf) return;
+    if (ev.type === 'pad') perf.events.push({ type: 'pad', i: ev.i, opts: ev.opts, t0: ev.t });
+    else if (ev.type === 'note') perf.open.set(ev.id, ev);
+    else if (ev.type === 'off') {
+      const on = perf.open.get(ev.id);
+      if (on) { perf.open.delete(ev.id); perf.events.push({ type: 'note', ...on, t0: on.t, t1: ev.t }); }
+    }
+  };
+  function startPerf() {
+    if (rec) return;
+    play(pos, { countFrom: app.settings.countIn ? pos - barSec() : null });
+    perf = { events: [], open: new Map(), t0: live.t0, pos0: live.pos0 };
+    setL(perfBtn, 'stop', 'Stop — add it to the song');
+    perfBtn.classList.add('recording');
+  }
+  async function stopPerf() {
+    const p = perf;
+    perf = null;
+    setL(perfBtn, 'record', 'Record what I play');
+    perfBtn.classList.remove('recording');
+    const ctxNow = audio().currentTime;
+    stopPlayback(false);
+    pos = Math.max(0, p.pos0 + (app.settings.countIn ? barSec() : 0));
+    for (const on of p.open.values()) p.events.push({ type: 'note', ...on, t0: on.t, t1: ctxNow });
+    if (!p.events.length) { drawPlayhead(); return toast('Nothing was played — tap the pads or keys while it records.'); }
+    const first = Math.min(...p.events.map((e) => e.t0));
+    const last = Math.max(...p.events.map((e) => e.t1 || e.t0 + 2));
+    const ctx = offline(last - first + 3);
+    const out = makeOut(ctx);
+    for (const e of p.events) {
+      const at = e.t0 - first + 0.02;
+      if (e.type === 'pad') playPad(ctx, out, at, e.i, app.customPads, e.opts);
+      else {
+        const g = ctx.createGain();
+        g.gain.value = e.vol ?? 0.9;
+        g.connect(out);
+        const inst = INSTRUMENTS[e.inst] || INSTRUMENTS.piano;
+        for (const m of e.notes) inst.on(ctx, g, at, m, e.vel).stop(e.t1 - first + 0.02);
+      }
+    }
+    const buf = await ctx.startRendering();
+    const onlyPads = p.events.every((e) => e.type === 'pad');
+    const songAt = Math.max(0, p.pos0 + (first - p.t0) - 0.02);
+    addBuffer(buf, { name: onlyPads ? 'Pads' : INSTRUMENTS[p.events.find((e) => e.type === 'note').inst]?.name || 'Keys', kind: onlyPads ? 'beat' : 'keys', at: songAt });
+    toast('Added to your song as a new track. Press Play to hear it.');
+  }
+  perfBtn.addEventListener('click', () => (perf ? stopPerf() : startPerf()));
+
+  // ---- drag & drop onto the timeline: a beat from the Beat maker, or audio files
+  const dropLine = h('div', { class: 'ms-dropline', hidden: true });
+  const dropTime = (e) => {
+    const grid = tl.querySelector('.ms-grid');
+    const r = grid.getBoundingClientRect();
+    return Math.max(0, (e.clientX - r.left - HEAD) / pps);
+  };
+  const isDrop = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'application/x-sa-beat' || t === 'Files');
+  tl.addEventListener('dragover', (e) => {
+    if (!isDrop(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const t = app.dragging === 'beat' ? Math.round(dropTime(e) / barSec()) * barSec() : dropTime(e);
+    dropLine.hidden = false;
+    dropLine.style.transform = `translateX(${HEAD + t * pps}px)`;
+    if (!dropLine.isConnected) tl.querySelector('.ms-grid')?.append(dropLine);
+  });
+  tl.addEventListener('dragleave', (e) => { if (!tl.contains(e.relatedTarget)) dropLine.hidden = true; });
+  tl.addEventListener('drop', async (e) => {
+    if (!isDrop(e)) return;
+    e.preventDefault();
+    dropLine.hidden = true;
+    const laneId = e.target.closest?.('[data-lane]')?.dataset.lane || e.target.closest?.('.ms-clip')?.parentElement?.dataset.lane;
+    const lane = trackById(laneId);
+    const bars = e.dataTransfer.getData('application/x-sa-beat');
+    if (bars) {
+      const at = Math.round(dropTime(e) / barSec()) * barSec();
+      toast('Adding your beat…');
+      const beatsApi = app.view('beats').api;
+      const buf = await beatsApi.renderBeat(Number(bars));
+      addBuffer(buf, { name: beatsApi.beatName(), kind: 'beat', at, track: lane?.kind === 'beat' ? lane : null });
+      toast('Beat dropped into your song.');
+      return;
+    }
+    let at = dropTime(e);
+    for (const file of e.dataTransfer.files) {
+      if (!/^(audio|video)\//.test(file.type)) continue;
+      try {
+        const buf = await audio().decodeAudioData(await file.arrayBuffer());
+        addBuffer(buf, { name: cleanName(file.name), kind: 'beat', at });
+        at += buf.duration;
+      } catch { toast(`Couldn’t read ${file.name}.`); }
+    }
+  });
+
+  // ---- pads / keyboard connection (Launchpad, Launchkey, any MIDI device)
+  const midiBtn = h('button', { class: 'btn small', type: 'button', title: 'Connect your Launchpad / Launchkey / MIDI keyboard (USB)', onclick: () => app.lp.connect() }, L('plug', 'Connect pads & keyboard'));
+  const showMidi = () => {
+    if (app.lp.connected) { setL(midiBtn, 'check', app.lp.name.replace(/\s*MIDI\s*\d*$/i, '') || 'Connected'); midiBtn.classList.add('connected'); } else { setL(midiBtn, 'plug', 'Connect pads & keyboard'); midiBtn.classList.remove('connected'); }
+  };
+  app.lp.listeners.add(showMidi);
+  showMidi();
+  addBar.prepend(dockBtn, midiBtn);
+
+  const el = h('div', { class: 'ms-song' },
+    h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, clipBar, sepBox, insp),
+    h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
+    h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),
+    h('p', { class: 'hint' }, 'Shortcuts: Space play · R record · S split · Delete remove clip · ← → move a beat (Shift: a bar) · Ctrl+Z undo · Ctrl + scroll / pinch to zoom. While Pads & keys is open, your computer keys play the instrument instead.'),
+    dock,
+  );
+  render();
+  restore();
+  return {
+    el,
+    key,
+    keyUp(e) { if (dockTab === 'keys') app.view('keys').keyUp(e); },
+    show() { render(); micBox.refresh(); if (dockTab) openDock(dockTab); },
+    hide() { if (rec) stopRecording(); else if (perf) stopPerf(); else stopPlayback(); },
+  };
+}

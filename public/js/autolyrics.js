@@ -96,6 +96,18 @@ function cleanWords(words) {
     if (inTag || /^[♪♫*\-–—.…]+$/.test(text)) continue;
     out.push({ ...word, text });
   }
+  // Stuck loops ("no, no, no, no…", "no me hagas nada, no me hagas nada…"):
+  // a word or phrase of up to 10 words repeated 3+ times in a row keeps 2 copies.
+  const key = (w) => w.text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+  for (let size = 1; size <= 10; size += 1) {
+    for (let i = 0; i + size * 3 <= out.length;) {
+      const same = (a, b) => { for (let k = 0; k < size; k += 1) if (key(out[a + k]) !== key(out[b + k])) return false; return true; };
+      let reps = 1;
+      while (i + size * (reps + 1) <= out.length && same(i, i + size * reps)) reps += 1;
+      if (reps >= 3) out.splice(i + size * 2, size * (reps - 2));
+      i += reps >= 3 ? size * 2 : 1;
+    }
+  }
   // A short word all alone (6+ s of nothing before and after) is almost always invented.
   return out.filter((word, i) => {
     const before = i > 0 ? word.start - (out[i - 1].end ?? out[i - 1].start) : Infinity;

@@ -1,5 +1,6 @@
 import { icon, hydrateIcons, h, formatDuration, formatDate, plural, artFor, trackCard } from './ui.js';
 import { editMap } from './edits.js';
+import { L, setL } from './music/icons.js';
 
 const autoLyrics = () => import('./autolyrics.js'); // loaded only when used
 
@@ -233,13 +234,15 @@ async function computeWaveform(source, bars = 120) {
 }
 
 // Detailed loudness bars + length, for the trim & cut editor.
-async function decodePeaks(source, bars = 900) {
+// About 100 bars per second (so zooming in stays sharp), at least 900.
+async function decodePeaks(source, bars = 0) {
   const AudioCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!AudioCtx) return null;
   try {
     const buffer = source instanceof Blob ? await source.arrayBuffer() : await fetch(source).then((r) => r.arrayBuffer());
     const audio = await new AudioCtx(1, 1, 44100).decodeAudioData(buffer);
     const data = audio.getChannelData(0);
+    if (!bars) bars = Math.round(Math.min(60000, Math.max(900, audio.duration * 100)));
     const block = Math.max(1, Math.floor(data.length / bars));
     const stride = Math.max(1, Math.floor(block / 200));
     const peaks = [];
@@ -286,6 +289,8 @@ function openTab(tab, ...args) {
   });
   const panel = $('#panel');
   S.editorDirty = null;
+  S.leave?.();
+  S.leave = null;
   panel.replaceChildren(views[tab](...args));
   hydrateIcons(panel);
   const sub = typeof args[0] === 'string' && args[0] ? `/${args[0]}` : '';
@@ -298,6 +303,27 @@ function head(title, text, ...actions) {
     actions.length ? h('div', { class: 'row-actions' }, ...actions) : null,
   );
 }
+
+// ---------------------------------------------------------- music studio
+// Beat pads, keyboard, multitrack recording, auto-tune… (loaded only when opened)
+views.music = () => {
+  const root = h('div', {}, head('Music Studio', 'Make beats, play keys, record your voice over an instrumental, auto-tune it and publish — all in the browser.'),
+    h('p', { class: 'loading' }, 'Opening the studio…'));
+  import('./music/app.js').then(({ musicStudio }) => {
+    if (!root.isConnected) return;
+    const studio = musicStudio({
+      toast,
+      useFile: (file) => {
+        S.pendingMedia = file;
+        openTab('tracks', 'new');
+        toast('Your song is attached — add a title and publish.');
+      },
+    });
+    S.leave = () => studio.leave();
+    root.lastChild.replaceWith(studio.el);
+  }).catch((e) => { root.lastChild.textContent = `Could not open the Music Studio: ${e.message}`; });
+  return root;
+};
 
 // ------------------------------------------------------------- overview
 views.overview = () => {
@@ -826,7 +852,7 @@ function trackEditor(track) {
     function intro() {
       const map = edit && (track?.rawDuration || duration) ? editMap(edit, track?.rawDuration || duration) : null;
       wrap.replaceChildren(
-        h('button', { class: 'btn small', type: 'button', onclick: open }, edit ? '✂️ Edited — change trim & cuts' : '✂️ Trim & cut'),
+        h('button', { class: 'btn small', type: 'button', onclick: open }, ...L('scissors', edit ? 'Edited — change trim & cuts' : 'Trim & cut')),
         h('p', { class: 'hint' }, map
           ? `Plays ${formatDuration(map.length)} of ${formatDuration(track?.rawDuration || duration)}. The original recording is kept, so you can undo any time.`
           : 'Cut silence at the start or end, or remove a part in the middle. Nothing is deleted — you can undo any time.'),
@@ -846,196 +872,625 @@ function trackEditor(track) {
       build(decoded, src);
     }
 
+    // CapCut-style editor: zoomable timeline, split at the playhead, tap a piece, delete it.
     function build({ peaks, duration: total }, src) {
-      const state = {
+      const isVideo = currentType() === 'video';
+      const media = isVideo
+        ? h('video', { src, preload: 'auto', playsinline: true, class: 'trim-video' })
+        : h('audio', { src, preload: 'auto' });
+      S.leave = () => media.pause();
+      const r2 = (n) => Math.round(n * 100) / 100;
+      const fmt2 = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+      const mergeCuts = (list) => {
+        const out = [];
+        for (const [a, b] of [...list].sort((p, q) => p[0] - q[0])) {
+          const last = out[out.length - 1];
+          if (last && a <= last[1] + 0.011) last[1] = Math.max(last[1], b);
+          else out.push([a, b]);
+        }
+        return out;
+      };
+
+      // Pieces are the parts between split points. A deleted piece is covered by a cut.
+      const st = {
         start: edit?.start ?? 0,
         end: edit?.end ?? total,
-        cuts: (edit?.cuts || []).map((c) => [...c]),
+        cuts: mergeCuts((edit?.cuts || []).map((c) => [...c])),
+        splits: [],
         fadeIn: edit?.fadeIn || 0,
         fadeOut: edit?.fadeOut || 0,
-        sel: null, // [a, b] selection for cutting
-        drag: null,
+        selT: null, // a time inside the selected piece
+        zoom: 1,
+        view0: 0, // seconds at the left edge of the timeline
       };
-      const audio = h('audio', { src, preload: 'auto' });
-      const canvas = h('canvas', { class: 'trim-canvas', 'aria-label': 'Waveform. Drag the handles to trim, drag across to select a part to cut.' });
-      const startIn = input({ type: 'number', min: '0', step: '0.1', 'aria-label': 'Start (seconds)' });
-      const endIn = input({ type: 'number', min: '0', step: '0.1', 'aria-label': 'End (seconds)' });
-      const fadeSel = (value) => select([['0', 'None'], ['1', '1 s'], ['2', '2 s'], ['3', '3 s'], ['5', '5 s']], String(value));
-      const fadeInSel = fadeSel(state.fadeIn);
-      const fadeOutSel = fadeSel(state.fadeOut);
-      const info = h('p', { class: 'trim-info', role: 'status' });
-      const cutList = h('ul', { class: 'trim-cuts' });
-      const playBtn = h('button', { class: 'btn small primary', type: 'button' }, '▶ Preview');
-      const cutBtn = h('button', { class: 'btn small', type: 'button', disabled: true }, '✂️ Cut selection');
+      st.splits = [...new Set(st.cuts.flat().filter((t) => t > 0.02 && t < total - 0.02))].sort((a, b) => a - b);
+      const undoStack = [];
+      const redoStack = [];
+      const snap = () => JSON.stringify({ start: st.start, end: st.end, cuts: st.cuts, splits: st.splits });
+      const restoreSnap = (json) => Object.assign(st, JSON.parse(json));
+      const remember = (before = snap()) => { undoStack.push(before); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; };
 
-      const r2 = (n) => Math.round(n * 100) / 100;
-      const currentEdit = () => ({ start: r2(state.start), end: state.end >= total - 0.05 ? null : r2(state.end), cuts: state.cuts.map(([a, b]) => [r2(a), r2(b)]), fadeIn: state.fadeIn, fadeOut: state.fadeOut });
-      const isUnchanged = () => state.start < 0.05 && state.end >= total - 0.05 && !state.cuts.length && !state.fadeIn && !state.fadeOut;
+      const pieces = () => {
+        const bounds = [0, ...st.splits, total];
+        const list = [];
+        for (let i = 0; i < bounds.length - 1; i += 1) {
+          const [a, b] = [bounds[i], bounds[i + 1]];
+          if (b - a < 0.005) continue;
+          const mid = (a + b) / 2;
+          list.push({ a, b, n: list.length + 1, deleted: st.cuts.some(([x, y]) => mid >= x && mid <= y), trimmed: b <= st.start + 0.001 || a >= st.end - 0.001 });
+        }
+        return list;
+      };
+      const pieceAt = (t) => pieces().find((p) => t >= p.a && t < p.b) || null;
+      const selected = () => (st.selT === null ? null : pieceAt(st.selT));
+
+      const currentEdit = () => ({ start: r2(st.start), end: st.end >= total - 0.05 ? null : r2(st.end), cuts: st.cuts.map(([a, b]) => [r2(a), r2(b)]), fadeIn: st.fadeIn, fadeOut: st.fadeOut });
+      const isUnchanged = () => st.start < 0.05 && st.end >= total - 0.05 && !st.cuts.length && !st.fadeIn && !st.fadeOut;
       const commit = () => {
         edit = isUnchanged() ? null : currentEdit();
         editTouched = true;
         updateCard();
+        scheduleDraft();
       };
 
-      // ---- drawing
-      function draw() {
-        const dpr = Math.min(2, devicePixelRatio || 1);
-        const w = canvas.clientWidth || 600;
-        const hgt = canvas.clientHeight || 110;
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(hgt * dpr);
-        const g = canvas.getContext('2d');
-        g.setTransform(dpr, 0, 0, dpr, 0, 0);
-        g.clearRect(0, 0, w, hgt);
-        const x = (t) => (t / total) * w;
-        const barW = w / peaks.length;
-        const mid = hgt / 2;
-        peaks.forEach((p, i) => {
-          const t = ((i + 0.5) / peaks.length) * total;
-          const kept = t >= state.start && t <= state.end && !state.cuts.some(([a, b]) => t >= a && t <= b);
-          g.fillStyle = kept ? '#5b86ff' : '#3a4767';
-          const bh = Math.max(1.5, p * (hgt - 16));
-          g.fillRect(i * barW, mid - bh / 2, Math.max(1, barW - 0.6), bh);
-        });
-        // trimmed-off ends
-        g.fillStyle = 'rgba(5,5,16,.62)';
-        g.fillRect(0, 0, x(state.start), hgt);
-        g.fillRect(x(state.end), 0, w - x(state.end), hgt);
-        // cuts
-        for (const [a, b] of state.cuts) {
-          g.fillStyle = 'rgba(255,80,80,.22)';
-          g.fillRect(x(a), 0, x(b) - x(a), hgt);
-          g.strokeStyle = 'rgba(255,120,120,.8)';
-          g.strokeRect(x(a) + 0.5, 0.5, x(b) - x(a) - 1, hgt - 1);
+      // ---- elements
+      const canvas = h('canvas', { class: 'tl-canvas', 'aria-label': 'Timeline. Tap to move the playhead and pick a piece. Drag to scroll, pinch or Ctrl + scroll to zoom. Drag the white handles to trim.' });
+      const nav = h('canvas', { class: 'tl-nav', 'aria-label': 'Whole song. Tap or drag to jump there.' });
+      const timeNow = h('b', { class: 'trim-now' }, '0:00.00');
+      const info = h('span', { class: 'trim-info', role: 'status' });
+      const guide = h('p', { class: 'trim-guide', role: 'status' });
+      const pieceBar = h('div', { class: 'trim-piece' });
+      const cutList = h('ul', { class: 'trim-cuts' });
+      const startIn = input({ type: 'number', min: '0', step: '0.1', 'aria-label': 'Start (seconds)' });
+      const endIn = input({ type: 'number', min: '0', step: '0.1', 'aria-label': 'End (seconds)' });
+      const fadeSel = (value) => select([['0', 'None'], ['1', '1 s'], ['2', '2 s'], ['3', '3 s'], ['5', '5 s']], String(value));
+      const fadeInSel = fadeSel(st.fadeIn);
+      const fadeOutSel = fadeSel(st.fadeOut);
+      const tbtn = (label, title, onclick, extra = {}) => h('button', { class: 'btn small', type: 'button', title, 'aria-label': title, onclick, ...extra }, label);
+      const playBtn = tbtn(L('play', 'Play'), 'Play / pause (Space)', () => togglePlay(), { class: 'btn small primary' });
+      const splitBtn = tbtn(L('split', 'Split'), 'Split at the playhead (S)', () => split(), { class: 'btn small tool-split' });
+      const delBtn = tbtn(L('trash', 'Delete'), 'Delete the selected piece (Delete key)', () => toggleDelete());
+      const undoBtn = tbtn(L('undo'), 'Undo (Ctrl+Z)', () => undo());
+      const redoBtn = tbtn(L('redo'), 'Redo (Ctrl+Y)', () => redo());
+      const zoomRange = h('input', { type: 'range', min: '0', max: '1000', value: '0', 'aria-label': 'Zoom the timeline' });
+
+      // ---- geometry
+      const RULER = 22;
+      const FILM = isVideo ? 38 : 0;
+      const W = () => canvas.clientWidth || 600;
+      const maxZoom = () => Math.max(1, (total * 300) / W()); // up to 300 px per second
+      const pps = () => (W() / total) * st.zoom;
+      const clampView = () => { st.view0 = Math.min(Math.max(0, total - total / st.zoom), Math.max(0, st.view0)); };
+      const X = (t) => (t - st.view0) * pps();
+      const T = (x) => st.view0 + x / pps();
+      const syncZoomRange = () => { zoomRange.value = String(Math.round((Math.log(st.zoom) / Math.log(maxZoom() || 1)) * 1000) || 0); };
+      function zoomAt(z, x) {
+        const t = T(x);
+        st.zoom = Math.min(maxZoom(), Math.max(1, z));
+        st.view0 = t - x / pps();
+        clampView();
+        syncZoomRange();
+        draw();
+      }
+      const zoomAroundPlayhead = (z) => {
+        const px = X(media.currentTime);
+        zoomAt(z, px >= 0 && px <= W() ? px : W() / 2);
+      };
+      function showTime(t, follow = false) {
+        const visible = total / st.zoom;
+        if (follow ? X(t) > W() * 0.88 || X(t) < 0 : X(t) < 0 || X(t) > W()) {
+          st.view0 = follow ? t - visible * 0.12 : t - visible / 2;
+          clampView();
         }
-        // selection
-        if (state.sel) {
-          const [a, b] = [Math.min(...state.sel), Math.max(...state.sel)];
-          g.fillStyle = 'rgba(160,190,255,.25)';
-          g.fillRect(x(a), 0, x(b) - x(a), hgt);
-        }
-        // handles
-        for (const t of [state.start, state.end]) {
-          g.fillStyle = '#ffffff';
-          g.fillRect(x(t) - 1.5, 0, 3, hgt);
-          g.beginPath();
-          g.roundRect ? g.roundRect(x(t) - 6, mid - 14, 12, 28, 4) : g.rect(x(t) - 6, mid - 14, 12, 28);
-          g.fill();
-        }
-        // playhead
-        g.fillStyle = '#ffd36b';
-        g.fillRect(x(audio.currentTime) - 1, 0, 2, hgt);
+      }
+      function seek(t) {
+        media.currentTime = Math.min(total, Math.max(0, t));
+        showTime(media.currentTime);
+        refresh();
       }
 
-      function refresh() {
-        startIn.value = state.start.toFixed(1);
-        endIn.value = state.end.toFixed(1);
-        const map = editMap(currentEdit(), total);
-        info.textContent = `Original ${formatDuration(total)} → final ${formatDuration(map ? map.length : total)}${map && total - map.length >= 0.1 ? ` (${(total - map.length).toFixed(1)} s removed)` : ''}`;
-        cutList.replaceChildren(...state.cuts.map((c, i) => h('li', {},
-          `Cut ${fmt(c[0])} – ${fmt(c[1])}`,
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Undo this cut', html: icon('close'), onclick: () => { state.cuts.splice(i, 1); commit(); refresh(); } }))));
-        cutBtn.disabled = !state.sel || Math.abs(state.sel[1] - state.sel[0]) < 0.2;
+      // ---- filmstrip (video only): small pictures along the timeline
+      const thumbs = [];
+      let closed = false;
+      async function makeThumbs() {
+        const v = h('video', { src, muted: true, preload: 'auto', playsinline: true });
+        const wait = (ev) => new Promise((resolve) => {
+          const done = () => { clearTimeout(timer); v.removeEventListener(ev, done); resolve(); };
+          const timer = setTimeout(done, 4000);
+          v.addEventListener(ev, done);
+        });
+        if (v.readyState < 2) await wait('loadeddata');
+        const n = Math.min(60, Math.max(8, Math.ceil(total / 4)));
+        for (let i = 0; i < n && !closed; i += 1) {
+          const t = ((i + 0.5) / n) * total;
+          v.currentTime = t;
+          await wait('seeked');
+          if (!v.videoWidth) continue;
+          const c = document.createElement('canvas');
+          c.width = 96; c.height = 54;
+          const k = Math.max(96 / v.videoWidth, 54 / v.videoHeight);
+          c.getContext('2d').drawImage(v, (96 - v.videoWidth * k) / 2, (54 - v.videoHeight * k) / 2, v.videoWidth * k, v.videoHeight * k);
+          thumbs.push({ t, c });
+          if (i % 4 === 3) draw();
+        }
+        v.removeAttribute('src');
+        v.load();
         draw();
       }
 
-      // ---- mouse / touch on the waveform
-      const timeAt = (event) => {
-        const r = canvas.getBoundingClientRect();
-        return Math.min(total, Math.max(0, ((event.clientX - r.left) / r.width) * total));
+      // ---- drawing
+      const sizeCanvas = (c) => {
+        const dpr = Math.min(2, devicePixelRatio || 1);
+        const w = c.clientWidth || 600;
+        const hh = c.clientHeight || 100;
+        if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hh * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(hh * dpr); }
+        const g = c.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return [g, w, hh];
       };
-      canvas.addEventListener('pointerdown', (event) => {
-        const t = timeAt(event);
-        const px = (sec) => (sec / total) * canvas.getBoundingClientRect().width;
-        const near = (sec) => Math.abs(px(sec) - px(t)) < 12;
-        state.drag = near(state.start) ? 'start' : near(state.end) ? 'end' : 'select';
-        if (state.drag === 'select') state.sel = [t, t];
-        canvas.setPointerCapture(event.pointerId);
-        refresh();
-      });
-      canvas.addEventListener('pointermove', (event) => {
-        if (!state.drag) return;
-        const t = timeAt(event);
-        if (state.drag === 'start') state.start = Math.min(t, state.end - 0.5);
-        else if (state.drag === 'end') state.end = Math.max(t, state.start + 0.5);
-        else state.sel[1] = t;
-        refresh();
-      });
-      canvas.addEventListener('pointerup', (event) => {
-        const kind = state.drag;
-        state.drag = null;
-        if (kind === 'select' && Math.abs(state.sel[1] - state.sel[0]) < 0.2) {
-          audio.currentTime = timeAt(event); // a simple click moves the playhead
-          state.sel = null;
-        }
-        if (kind === 'start' || kind === 'end') commit();
-        refresh();
-      });
+      const rr = (g, x, y, w, hh, r) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, Math.max(0, w), hh, r); else g.rect(x, y, Math.max(0, w), hh); };
+      const peakBetween = (t0, t1) => {
+        const n = peaks.length;
+        const i0 = Math.max(0, Math.floor((t0 / total) * n));
+        const i1 = Math.min(n, Math.max(i0 + 1, Math.ceil((t1 / total) * n)));
+        let m = 0;
+        for (let i = i0; i < i1; i += 1) if (peaks[i] > m) m = peaks[i];
+        return m;
+      };
 
-      // ---- buttons and inputs
-      cutBtn.addEventListener('click', () => {
-        const [a, b] = [Math.min(...state.sel), Math.max(...state.sel)];
-        state.cuts.push([Math.round(a * 100) / 100, Math.round(b * 100) / 100]);
-        state.sel = null;
+      function draw() {
+        clampView();
+        const [g, w, hgt] = sizeCanvas(canvas);
+        const p = pps();
+        const list = pieces();
+        const sel = selected();
+        const now = media.currentTime;
+        g.fillStyle = '#070a16';
+        g.fillRect(0, 0, w, hgt);
+
+        // ruler
+        g.fillStyle = '#0d1328';
+        g.fillRect(0, 0, w, RULER);
+        const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * p >= 64) || 600;
+        const minor = step / 5;
+        g.font = '600 10px DM Sans, sans-serif';
+        g.textBaseline = 'middle';
+        for (let k = Math.floor(st.view0 / minor); k * minor <= T(w); k += 1) {
+          const x = X(k * minor);
+          const major = k % 5 === 0;
+          g.fillStyle = major ? '#8f9cb9' : '#3a4767';
+          g.fillRect(Math.round(x), RULER - (major ? 9 : 4), 1, major ? 9 : 4);
+          if (major) {
+            const t = k * minor;
+            const label = step < 1 ? `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}` : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+            g.fillText(label, x + 3, 8);
+          }
+        }
+
+        // pieces (clip boxes)
+        const y0 = RULER + 6;
+        const th = hgt - y0 - 6;
+        for (const pc of list) {
+          const xa = X(pc.a);
+          const xb = X(pc.b);
+          if (xb < 0 || xa > w) continue;
+          g.fillStyle = pc.deleted ? '#2a0f18' : '#121c45';
+          rr(g, xa + 1, y0, xb - xa - 2, th, 6);
+          g.fill();
+        }
+
+        // filmstrip
+        if (FILM && thumbs.length) {
+          g.save();
+          g.beginPath();
+          g.rect(0, y0, w, FILM);
+          g.clip();
+          const tw = (FILM * 16) / 9;
+          const tileDur = tw / p;
+          for (let k = Math.max(0, Math.floor(st.view0 / tileDur)); k * tileDur < Math.min(total, T(w)); k += 1) {
+            const mid = (k + 0.5) * tileDur;
+            let best = thumbs[0];
+            for (const th2 of thumbs) if (Math.abs(th2.t - mid) < Math.abs(best.t - mid)) best = th2;
+            g.drawImage(best.c, X(k * tileDur), y0, tw, FILM);
+          }
+          g.restore();
+        }
+
+        // waveform, one bar per pixel column
+        const wy = y0 + FILM;
+        const wh = th - FILM;
+        const mid = wy + wh / 2;
+        let pi = 0;
+        for (let x = 0; x < w; x += 1) {
+          const t0 = T(x);
+          if (t0 >= total) break;
+          if (t0 < 0) continue;
+          while (pi < list.length - 1 && t0 >= list[pi].b) pi += 1;
+          const pc = list[pi];
+          const kept = t0 >= st.start && t0 <= st.end && !pc.deleted;
+          g.fillStyle = kept ? (sel === pc ? '#8fb0ff' : '#5b86ff') : pc.deleted ? '#8a3a4c' : '#2d3754';
+          const bh = Math.max(1, peakBetween(t0, T(x + 1)) * (wh - 8));
+          g.fillRect(x, mid - bh / 2, 1, bh);
+        }
+
+        // deleted pieces: stripes + label
+        for (const pc of list) {
+          if (!pc.deleted) continue;
+          const xa = X(pc.a);
+          const xb = X(pc.b);
+          if (xb < 0 || xa > w) continue;
+          g.save();
+          rr(g, xa + 1, y0, xb - xa - 2, th, 6);
+          g.clip();
+          g.fillStyle = 'rgba(20,4,10,.45)';
+          g.fillRect(xa, y0, xb - xa, th);
+          g.strokeStyle = 'rgba(255,110,130,.35)';
+          g.lineWidth = 2;
+          for (let s = xa - th; s < xb; s += 12) { g.beginPath(); g.moveTo(s, y0 + th); g.lineTo(s + th, y0); g.stroke(); }
+          if (xb - xa > 70) {
+            g.fillStyle = '#ffc4cc';
+            g.font = '700 11px DM Sans, sans-serif';
+            g.fillText('Deleted', Math.max(xa, 0) + 8, y0 + 12);
+          }
+          g.restore();
+        }
+
+        // trimmed-off ends
+        g.fillStyle = 'rgba(5,5,16,.7)';
+        if (X(st.start) > 0) g.fillRect(0, y0, X(st.start), th);
+        if (X(st.end) < w) g.fillRect(X(st.end), y0, w - X(st.end), th);
+
+        // split lines
+        g.fillStyle = 'rgba(255,255,255,.55)';
+        for (const s of st.splits) { const x = X(s); if (x >= 0 && x <= w) g.fillRect(Math.round(x) - 1, y0 - 3, 2, th + 6); }
+
+        // selected piece outline
+        if (sel) {
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 2;
+          rr(g, X(sel.a) + 2, y0 + 1, X(sel.b) - X(sel.a) - 4, th - 2, 6);
+          g.stroke();
+        }
+
+        // trim handles
+        for (const [t, side] of [[st.start, 1], [st.end, -1]]) {
+          const x = X(t);
+          if (x < -12 || x > w + 12) continue;
+          g.fillStyle = '#ffffff';
+          rr(g, side > 0 ? x : x - 11, y0, 11, th, 4);
+          g.fill();
+          g.fillStyle = '#7d8bab';
+          const gx = side > 0 ? x + 4 : x - 7;
+          g.fillRect(gx, y0 + th / 2 - 8, 1.5, 16);
+          g.fillRect(gx + 3, y0 + th / 2 - 8, 1.5, 16);
+        }
+
+        // playhead
+        const px = X(now);
+        if (px >= -2 && px <= w + 2) {
+          g.fillStyle = '#ffd36b';
+          g.fillRect(Math.round(px) - 1, 0, 2, hgt);
+          g.beginPath();
+          g.moveTo(px - 6, 0);
+          g.lineTo(px + 6, 0);
+          g.lineTo(px, 8);
+          g.fill();
+        }
+        timeNow.textContent = `${fmt2(now)} / ${fmt2(total)}`;
+        drawNav(list);
+      }
+
+      // the whole song in one strip, with the zoomed-in window marked
+      function drawNav(list) {
+        const [g, w, hgt] = sizeCanvas(nav);
+        g.fillStyle = '#070a16';
+        g.fillRect(0, 0, w, hgt);
+        let pi = 0;
+        for (let x = 0; x < w; x += 1) {
+          const t0 = (x / w) * total;
+          while (pi < list.length - 1 && t0 >= list[pi].b) pi += 1;
+          const kept = t0 >= st.start && t0 <= st.end && !list[pi].deleted;
+          g.fillStyle = kept ? '#4565c9' : list[pi].deleted ? '#6e2d3c' : '#262f48';
+          const bh = Math.max(1, peakBetween(t0, ((x + 1) / w) * total) * (hgt - 6));
+          g.fillRect(x, hgt / 2 - bh / 2, 1, bh);
+        }
+        if (st.zoom > 1.01) {
+          const a = (st.view0 / total) * w;
+          const b = ((st.view0 + total / st.zoom) / total) * w;
+          g.fillStyle = 'rgba(255,255,255,.12)';
+          g.fillRect(a, 0, b - a, hgt);
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 1.5;
+          g.strokeRect(a + 0.75, 0.75, b - a - 1.5, hgt - 1.5);
+        }
+        g.fillStyle = '#ffd36b';
+        g.fillRect((media.currentTime / total) * w - 1, 0, 2, hgt);
+      }
+
+      function refresh() {
+        startIn.value = st.start.toFixed(1);
+        endIn.value = st.end.toFixed(1);
+        const map = editMap(currentEdit(), total);
+        info.textContent = `Final length ${formatDuration(map ? map.length : total)}${map && total - map.length >= 0.1 ? ` · ${(total - map.length).toFixed(1)} s removed` : ''}`;
+        const sel = selected();
+        setL(delBtn, sel?.deleted ? 'reset' : 'trash', sel?.deleted ? 'Restore' : 'Delete');
+        delBtn.disabled = !sel;
+        undoBtn.disabled = !undoStack.length;
+        redoBtn.disabled = !redoStack.length;
+
+        // what to do next, in plain words
+        if (sel) {
+          guide.textContent = sel.deleted
+            ? 'This piece is deleted — it will be skipped. Press Restore to bring it back.'
+            : 'Piece selected (white box). Press Delete to remove it, or Play piece to hear it first.';
+        } else if (st.splits.length) {
+          guide.textContent = 'Now tap the piece you want to remove (it gets a white box), then press Delete. Zoom in to place splits exactly.';
+        } else {
+          guide.textContent = 'To remove a part in the middle: tap the timeline where that part starts → Split. Tap where it ends → Split. Then tap the piece in between → Delete.';
+        }
+        pieceBar.replaceChildren(...(sel ? [
+          h('span', {}, h('b', {}, `Piece ${sel.n}`), ` ${fmt(sel.a)} → ${fmt(sel.b)} · ${(sel.b - sel.a).toFixed(1)} s`),
+          tbtn(L('play', 'Play piece'), 'Play only this piece', () => playOnly(sel)),
+          tbtn(L(sel.deleted ? 'reset' : 'trash', sel.deleted ? 'Restore' : 'Delete'), sel.deleted ? 'Restore this piece' : 'Delete this piece', () => toggleDelete(), { class: `btn small${sel.deleted ? '' : ' danger'}` }),
+          sel.deleted ? null : tbtn('Keep only this', 'Trim everything outside this piece', () => keepOnly(sel)),
+          tbtn(L('x'), 'Deselect', () => { st.selT = null; refresh(); }),
+        ] : []));
+        pieceBar.hidden = !sel;
+        cutList.replaceChildren(...st.cuts.map((c) => h('li', {},
+          `Deleted ${fmt(c[0])} – ${fmt(c[1])}`,
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Restore this part', title: 'Restore', html: icon('close'), onclick: () => { remember(); restoreRange(c[0], c[1]); commit(); refresh(); } }))));
+        draw();
+      }
+
+      // ---- editing actions
+      function split() {
+        const t = r2(media.currentTime);
+        if (t < 0.1 || t > total - 0.1) return toast('Tap the timeline to move the yellow playhead first.');
+        if (st.splits.some((s) => Math.abs(s - t) < 0.05)) return toast('There is already a split here.');
+        remember();
+        st.splits = [...st.splits, t].sort((a, b) => a - b);
+        st.selT = null;
         commit();
         refresh();
-        toast('Part cut out. Press Preview to hear it.');
+      }
+      const restoreRange = (a, b) => {
+        st.cuts = st.cuts.flatMap(([x, y]) => [[x, Math.min(y, a)], [Math.max(x, b), y]]).filter(([x, y]) => y - x > 0.01);
+      };
+      function toggleDelete() {
+        const sel = selected();
+        if (!sel) return toast('Tap a piece on the timeline first.');
+        const before = snap();
+        if (sel.deleted) restoreRange(sel.a, sel.b);
+        else {
+          st.cuts = mergeCuts([...st.cuts, [sel.a, sel.b]]);
+          const map = editMap(currentEdit(), total);
+          if (!map || map.length < 0.3) {
+            restoreSnap(before);
+            return toast('That would delete everything. Keep at least one piece.');
+          }
+        }
+        remember(before);
+        commit();
+        refresh();
+      }
+      function keepOnly(sel) {
+        remember();
+        st.start = sel.a;
+        st.end = sel.b;
+        commit();
+        seek(sel.a);
+      }
+      function undo() {
+        if (!undoStack.length) return;
+        redoStack.push(snap());
+        restoreSnap(undoStack.pop());
+        commit();
+        refresh();
+      }
+      function redo() {
+        if (!redoStack.length) return;
+        undoStack.push(snap());
+        restoreSnap(redoStack.pop());
+        commit();
+        refresh();
+      }
+
+      // ---- playback (skips deleted parts, applies fades)
+      let raf = 0;
+      let only = null; // [a, b] while playing a single piece
+      const loop = () => {
+        const t = media.currentTime;
+        if (only) {
+          if (t >= only[1] - 0.02) { media.pause(); media.currentTime = only[0]; }
+        } else {
+          const map = editMap(currentEdit(), total);
+          if (map && !media.paused) {
+            const jump = map.jump(t);
+            if (jump === 'end') { media.pause(); media.currentTime = map.start; }
+            else if (jump !== null) media.currentTime = jump;
+            media.volume = map.gain(media.currentTime);
+          }
+        }
+        if (!media.paused) showTime(media.currentTime, true);
+        draw();
+        if (!media.paused) raf = requestAnimationFrame(loop);
+      };
+      function togglePlay() {
+        if (!media.paused) return media.pause();
+        only = null;
+        const map = editMap(currentEdit(), total);
+        if (map && (media.currentTime < map.start || media.currentTime >= map.end - 0.05)) media.currentTime = map.start;
+        media.play().catch(() => {});
+      }
+      function playOnly(pc) {
+        only = [pc.a, pc.b];
+        media.volume = 1;
+        media.currentTime = pc.a;
+        media.play().catch(() => {});
+      }
+      media.addEventListener('play', () => { setL(playBtn, 'pause', 'Pause'); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); });
+      media.addEventListener('pause', () => { setL(playBtn, 'play', 'Play'); only = null; media.volume = 1; draw(); });
+      media.addEventListener('seeked', () => { if (media.paused) draw(); });
+      if (isVideo) media.addEventListener('click', togglePlay);
+
+      // ---- touch / mouse on the timeline
+      const pointers = new Map();
+      let gesture = null;
+      const local = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+      canvas.addEventListener('pointerdown', (e) => {
+        canvas.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, local(e));
+        if (pointers.size === 2) {
+          const [p1, p2] = [...pointers.values()];
+          gesture = { kind: 'pinch', dist: Math.hypot(p1.x - p2.x, p1.y - p2.y) || 1, zoom: st.zoom };
+          return;
+        }
+        const { x, y } = local(e);
+        const grab = e.pointerType === 'touch' ? 22 : 14;
+        const ds = x - X(st.start);
+        const de = X(st.end) - x;
+        const onStart = ds > -grab / 2 && ds < grab;
+        const onEnd = de > -grab / 2 && de < grab;
+        if (y < RULER) { gesture = { kind: 'scrub' }; seek(T(x)); } else if (onStart || onEnd) {
+          gesture = { kind: 'handle', which: onStart && (!onEnd || Math.abs(ds) <= Math.abs(de)) ? 'start' : 'end', before: snap() };
+        } else gesture = { kind: 'tap', x0: x, view0: st.view0 };
       });
+      canvas.addEventListener('pointermove', (e) => {
+        if (!pointers.has(e.pointerId) || !gesture) return;
+        pointers.set(e.pointerId, local(e));
+        const { x } = local(e);
+        if (gesture.kind === 'pinch' && pointers.size === 2) {
+          const [p1, p2] = [...pointers.values()];
+          zoomAt(gesture.zoom * (Math.hypot(p1.x - p2.x, p1.y - p2.y) / gesture.dist), (p1.x + p2.x) / 2);
+        } else if (gesture.kind === 'scrub') seek(T(x));
+        else if (gesture.kind === 'handle') {
+          let t = Math.min(total, Math.max(0, T(x)));
+          for (const c of [media.currentTime, ...st.splits]) if (Math.abs(X(c) - x) < 8) t = c; // snap like a magnet
+          if (gesture.which === 'start') st.start = Math.min(t, st.end - 0.3);
+          else st.end = Math.max(t, st.start + 0.3);
+          if (x < 20) st.view0 -= 6 / pps(); // drag past the edge: scroll
+          if (x > W() - 20) st.view0 += 6 / pps();
+          refresh();
+        } else if (gesture.kind === 'tap' || gesture.kind === 'pan') {
+          if (Math.abs(x - gesture.x0) > 6) gesture.kind = 'pan';
+          if (gesture.kind === 'pan') { st.view0 = gesture.view0 - (x - gesture.x0) / pps(); draw(); }
+        }
+      });
+      const endPointer = (e) => {
+        if (!pointers.has(e.pointerId)) return;
+        pointers.delete(e.pointerId);
+        if (!gesture) return;
+        if (gesture.kind === 'pinch') { if (!pointers.size) gesture = null; return; }
+        if (gesture.kind === 'tap' && e.type === 'pointerup') {
+          const t = T(local(e).x);
+          st.selT = t >= 0 && t <= total ? t : null;
+          seek(t);
+        }
+        if (gesture.kind === 'handle' && snap() !== gesture.before) { remember(gesture.before); commit(); }
+        gesture = null;
+        refresh();
+      };
+      canvas.addEventListener('pointerup', endPointer);
+      canvas.addEventListener('pointercancel', endPointer);
+      canvas.addEventListener('wheel', (e) => {
+        const { x } = local(e);
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          zoomAt(st.zoom * Math.exp(-e.deltaY * 0.01), x);
+        } else if (st.zoom > 1.01 && (Math.abs(e.deltaX) > 0 || Math.abs(e.deltaY) > 0)) {
+          e.preventDefault();
+          st.view0 += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / pps();
+          draw();
+        }
+      }, { passive: false });
+
+      // the overview strip: tap or drag to jump there
+      const navTo = (e) => {
+        const r = nav.getBoundingClientRect();
+        const t = ((e.clientX - r.left) / r.width) * total;
+        st.view0 = t - total / st.zoom / 2;
+        clampView();
+        if (st.zoom <= 1.01) seek(t);
+        else draw();
+      };
+      nav.addEventListener('pointerdown', (e) => { nav.setPointerCapture(e.pointerId); navTo(e); });
+      nav.addEventListener('pointermove', (e) => { if (nav.hasPointerCapture(e.pointerId)) navTo(e); });
+
+      zoomRange.addEventListener('input', () => zoomAroundPlayhead(maxZoom() ** (Number(zoomRange.value) / 1000)));
+
+      const nudge = (d) => seek(media.currentTime + d);
       const setFromInput = (which, el) => el.addEventListener('change', () => {
         const v = Math.min(total, Math.max(0, Number(el.value) || 0));
-        if (which === 'start') state.start = Math.min(v, state.end - 0.5);
-        else state.end = Math.max(v, state.start + 0.5);
+        remember();
+        if (which === 'start') st.start = Math.min(v, st.end - 0.3);
+        else st.end = Math.max(v, st.start + 0.3);
         commit();
         refresh();
       });
       setFromInput('start', startIn);
       setFromInput('end', endIn);
-      fadeInSel.addEventListener('change', () => { state.fadeIn = Number(fadeInSel.value); commit(); refresh(); });
-      fadeOutSel.addEventListener('change', () => { state.fadeOut = Number(fadeOutSel.value); commit(); refresh(); });
+      fadeInSel.addEventListener('change', () => { st.fadeIn = Number(fadeInSel.value); commit(); refresh(); });
+      fadeOutSel.addEventListener('change', () => { st.fadeOut = Number(fadeOutSel.value); commit(); refresh(); });
 
-      // Preview plays the edited version (skips cuts, applies fades)
-      let raf = 0;
-      const loop = () => {
-        const map = editMap(currentEdit(), total);
-        if (map && !audio.paused) {
-          const jump = map.jump(audio.currentTime);
-          if (jump === 'end') { audio.pause(); audio.currentTime = map.start; }
-          else if (jump !== null) audio.currentTime = jump;
-          audio.volume = map.gain(audio.currentTime);
-        }
-        draw();
-        if (!audio.paused) raf = requestAnimationFrame(loop);
-      };
-      playBtn.addEventListener('click', () => {
-        if (audio.paused) {
-          const map = editMap(currentEdit(), total);
-          if (map && (audio.currentTime < map.start || audio.currentTime >= map.end - 0.05)) audio.currentTime = map.start;
-          audio.play().catch(() => {});
-        } else audio.pause();
+      const panel = h('div', { class: 'trim-panel', tabindex: '0' });
+      panel.addEventListener('keydown', (e) => {
+        if (e.target.closest('input, select, textarea')) return;
+        const k = e.key.toLowerCase();
+        const mod = e.ctrlKey || e.metaKey;
+        let used = true;
+        if (k === ' ') togglePlay();
+        else if (k === 's' && !mod) split();
+        else if (k === 'delete' || k === 'backspace') toggleDelete();
+        else if (k === 'arrowleft') nudge(e.shiftKey ? -1 : -0.1);
+        else if (k === 'arrowright') nudge(e.shiftKey ? 1 : 0.1);
+        else if (mod && k === 'z') (e.shiftKey ? redo : undo)();
+        else if (mod && k === 'y') redo();
+        else if (k === '+' || k === '=') zoomAroundPlayhead(st.zoom * 1.6);
+        else if (k === '-') zoomAroundPlayhead(st.zoom / 1.6);
+        else used = false;
+        if (used) e.preventDefault();
       });
-      audio.addEventListener('play', () => { playBtn.textContent = '⏸ Pause'; cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); });
-      audio.addEventListener('pause', () => { playBtn.textContent = '▶ Preview'; audio.volume = 1; draw(); });
 
-      wrap.replaceChildren(h('div', { class: 'trim-panel' },
-        h('div', { class: 'trim-head' }, h('b', {}, '✂️ Trim & cut'), info),
-        canvas,
-        h('p', { class: 'hint' }, 'Drag the white handles to trim the start and end. Drag across the waveform to select a part, then press “Cut selection”. Click to move the yellow playhead.'),
-        h('div', { class: 'form-actions' },
+      panel.append(
+        h('div', { class: 'trim-head' }, h('b', {}, L('scissors', 'Trim & cut')), info),
+        isVideo ? media : null,
+        h('div', { class: 'trim-bar' },
           playBtn,
-          h('button', { class: 'btn small', type: 'button', onclick: () => { state.start = audio.currentTime < state.end - 0.5 ? audio.currentTime : state.start; commit(); refresh(); } }, 'Start here'),
-          h('button', { class: 'btn small', type: 'button', onclick: () => { state.end = audio.currentTime > state.start + 0.5 ? audio.currentTime : state.end; commit(); refresh(); } }, 'End here'),
-          cutBtn),
-        h('div', { class: 'trim-grid' },
-          h('label', {}, 'Start (s)', startIn),
-          h('label', {}, 'End (s)', endIn),
-          h('label', {}, 'Fade in', fadeInSel),
-          h('label', {}, 'Fade out', fadeOutSel)),
+          h('span', { class: 'trim-nudge' },
+            tbtn(L('left'), 'Move playhead back 0.1 s (←)', () => nudge(-0.1)),
+            timeNow,
+            tbtn(L('right'), 'Move playhead forward 0.1 s (→)', () => nudge(0.1))),
+          h('span', { class: 'trim-zoom' },
+            tbtn(L('zoomout'), 'Zoom out (-)', () => zoomAroundPlayhead(st.zoom / 1.6)),
+            zoomRange,
+            tbtn(L('zoomin'), 'Zoom in (+)', () => zoomAroundPlayhead(st.zoom * 1.6)),
+            tbtn(L('fit', 'Fit'), 'Show the whole song', () => zoomAt(1, 0)))),
+        canvas,
+        nav,
+        h('div', { class: 'trim-bar' },
+          splitBtn,
+          delBtn,
+          undoBtn,
+          redoBtn,
+          tbtn(L('trimstart', 'Start here'), 'Cut away everything before the playhead', () => { if (media.currentTime < st.end - 0.3) { remember(); st.start = media.currentTime; commit(); refresh(); } }),
+          tbtn(L('trimend', 'End here'), 'Cut away everything after the playhead', () => { if (media.currentTime > st.start + 0.3) { remember(); st.end = media.currentTime; commit(); refresh(); } })),
+        guide,
+        pieceBar,
         cutList,
+        h('details', { class: 'trim-more' },
+          h('summary', {}, 'Exact times, fades & shortcuts'),
+          h('div', { class: 'trim-grid' },
+            h('label', {}, 'Start (s)', startIn),
+            h('label', {}, 'End (s)', endIn),
+            h('label', {}, 'Fade in', fadeInSel),
+            h('label', {}, 'Fade out', fadeOutSel)),
+          h('p', { class: 'hint' }, 'Keyboard: Space play/pause · S split · Delete remove piece · ← → move 0.1 s (Shift: 1 s) · + − zoom · Ctrl+Z undo. Mouse: Ctrl + scroll to zoom, scroll to move along. Phone: pinch to zoom, drag to move along.')),
         h('div', { class: 'form-actions' },
           h('button', {
             class: 'btn small danger', type: 'button',
             onclick: () => {
-              Object.assign(state, { start: 0, end: total, cuts: [], fadeIn: 0, fadeOut: 0, sel: null });
+              remember();
+              Object.assign(st, { start: 0, end: total, cuts: [], splits: [], fadeIn: 0, fadeOut: 0, selT: null });
               fadeInSel.value = '0';
               fadeOutSel.value = '0';
               commit();
@@ -1043,11 +1498,14 @@ function trackEditor(track) {
               toast('Back to the original recording');
             },
           }, 'Undo all edits'),
-          h('button', { class: 'btn small', type: 'button', onclick: () => { audio.pause(); intro(); } }, 'Done')),
-        h('p', { class: 'hint' }, 'Edits are saved when you press Publish / Save changes.'),
-        audio));
-      new ResizeObserver(draw).observe(canvas);
+          h('button', { class: 'btn small', type: 'button', onclick: () => { closed = true; media.pause(); S.leave = null; intro(); } }, 'Done')),
+        h('p', { class: 'hint' }, 'Nothing is deleted from your file — edits are saved when you press Publish / Save changes.'),
+        isVideo ? null : media,
+      );
+      wrap.replaceChildren(panel);
+      new ResizeObserver(() => { syncZoomRange(); draw(); }).observe(canvas);
       refresh();
+      if (isVideo) makeThumbs().catch(() => {});
     }
 
     intro();
@@ -1092,7 +1550,9 @@ function trackEditor(track) {
         const lines = lyrics.value.split(/\r?\n/);
         const lyricWordCount = lines.join(' ').split(/\s+/).filter(Boolean).length;
         // How good a listen was: matched lines if lyrics exist, otherwise words heard.
-        const score = (h) => (mode === 'align' ? alignLines(lines, h.words, h.duration).matched * 1000 : 0) + h.words.length;
+        // different words heard (a stuck loop repeats the same few, so it scores low)
+        const variety = (h) => new Set(h.words.map((w) => w.text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, ''))).size;
+        const score = (h) => (mode === 'align' ? alignLines(lines, h.words, h.duration).matched * 1000 : 0) + variety(h);
         const first = langPick.value === 'mixed' ? 'spanish' : langPick.value;
         let heard = await listen(first);
         const weak = heard.words.length < Math.max(12, (mode === 'align' ? lyricWordCount : 40) * 0.35);
@@ -1135,16 +1595,24 @@ function trackEditor(track) {
 
     function intro() {
       const hasLyrics = lyrics.value.trim().length > 0;
+      // Two ways: the system writes AND syncs the lyrics, or he writes them and the system syncs.
       wrap.replaceChildren(
-        h('div', { class: 'form-actions', style: 'margin-top:0' },
-          hasLyrics
-            ? h('button', { class: 'btn small primary', type: 'button', onclick: () => autoRun('align') }, '✨ Auto-sync to the music')
-            : h('button', { class: 'btn small primary', type: 'button', onclick: () => autoRun('write') }, '✨ Write lyrics from the recording'),
+        h('div', { class: 'sync-choices' },
+          h('button', {
+            class: 'sync-choice', type: 'button',
+            onclick: () => {
+              if (hasLyrics && !confirm('Replace the lyrics in the box with what the system hears? (Your current lyrics will be overwritten.)')) return;
+              autoRun('write');
+            },
+          }, h('b', {}, '✨ Write & sync for me'), h('span', {}, 'The system listens, writes the lyrics and syncs them. You just fix any wrong words.')),
+          h('button', {
+            class: `sync-choice${hasLyrics ? ' recommended' : ''}`, type: 'button', disabled: !hasLyrics,
+            onclick: () => autoRun('align'),
+          }, h('b', {}, '🎯 Sync my lyrics'), h('span', {}, hasLyrics ? 'You wrote the lyrics: the system lines each one up with your voice. Most accurate.' : 'Type or paste your lyrics in the box above first.'))),
+        h('div', { class: 'form-actions', style: 'margin-top:10px' },
+          h('label', { class: 'lang-pick', style: 'margin:0' }, h('span', {}, 'Song language'), langPick),
           hasLyrics ? h('button', { class: 'btn small', type: 'button', onclick: build }, timing ? '✓ Synced — edit timing' : '🎤 Sync by tapping') : null),
-        h('label', { class: 'lang-pick' }, h('span', {}, 'Song language'), langPick),
-        h('p', { class: 'hint' }, hasLyrics
-          ? 'Auto-sync listens to the track (free, right here in your browser) and lines your lyrics up with your voice. Or tap along yourself.'
-          : 'No lyrics yet? Let it listen and write them for you, already synced. Then fix any wrong words.'),
+        h('p', { class: 'hint' }, 'Free and private: it listens right here in your browser. A 3-minute song takes about 1–3 minutes; you can keep editing meanwhile.'),
         autoStatus,
       );
     }
@@ -1287,6 +1755,17 @@ function trackEditor(track) {
     autoCover(track.mediaUrl).then((blob) => blob && !cover.hasOwnImage() && cover.setAuto(blob));
   }
   for (const type of ['input', 'change', 'click', 'pointerup']) form.addEventListener(type, scheduleDraft);
+  // A song made in the Music Studio arrives here ready to publish.
+  if (isNew && S.pendingMedia) {
+    const file = S.pendingMedia;
+    S.pendingMedia = null;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      mediaFile.files = dt.files;
+      queueMicrotask(() => mediaFile.dispatchEvent(new Event('change')));
+    } catch { toast('Choose the exported song file to upload it.'); }
+  }
   return h('div', { class: 'editor' }, form, previewCol);
 }
 

@@ -39,7 +39,8 @@ app.use((req, res, next) => {
     'Content-Security-Policy': req.path === '/studio' || req.path === '/js/asr-worker.js' || req.path.startsWith('/vendor/') ? studioCsp : csp,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    // The studio may use the microphone (recording vocals, tuner); the public site never does.
+    'Permissions-Policy': req.path === '/studio' ? 'camera=(), microphone=(self), midi=(self), geolocation=()' : 'camera=(), microphone=(), geolocation=()',
     'Cross-Origin-Opener-Policy': 'same-origin',
   });
   if (config.production) res.set('Strict-Transport-Security', 'max-age=31536000');

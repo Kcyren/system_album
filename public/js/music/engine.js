@@ -758,6 +758,16 @@ export function openMic() {
 
 // Records raw microphone samples with their exact audio-clock time.
 const workletReady = new WeakMap();
+const tuneReady = new WeakMap();
+// Live auto-tune processor (public/js/music/tune-worklet.js)
+export function loadLiveTune(ctx) {
+  if (!tuneReady.has(ctx)) tuneReady.set(ctx, ctx.audioWorklet.addModule('/js/music/tune-worklet.js').then(() => true, () => false));
+  return tuneReady.get(ctx);
+}
+export const liveTuneSettings = (style, key, scale) => {
+  const s = TUNE_STYLES[style] || TUNE_STYLES.off;
+  return { key, scale, amount: s.amount || 0, speed: s.speed || 0, on: style !== 'off' };
+};
 export async function recorderNode(ctx) {
   if (!workletReady.has(ctx)) {
     workletReady.set(ctx, ctx.audioWorklet.addModule('/js/music/rec-worklet.js'));

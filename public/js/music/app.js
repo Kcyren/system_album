@@ -1,7 +1,7 @@
 // Music Studio: make songs in the browser. Song (multitrack), Beat maker,
 // Keys, Tuner and a beginner guide share one key/tempo and one microphone.
 import { h, icon } from '../ui.js';
-import { audio, NOTE_NAMES, openMic, load, store } from './engine.js';
+import { audio, NOTE_NAMES, openMic, load, store, loadLiveTune } from './engine.js';
 import { songView } from './song.js';
 import { beatsView } from './beats.js';
 import { keysView } from './keys.js';
@@ -17,7 +17,7 @@ export function musicStudio({ toast, useFile, api, upload, features }) {
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { saved = {}; }
   const app = {
     h, icon, toast, useFile,
-    settings: { key: 9, scale: 'minor', bpm: 90, metronome: false, countIn: true, snap: true, micGain: 1, monitor: false, monitorFx: true, cleanUp: true, latencyMs: 0, micId: '', ...saved },
+    settings: { key: 9, scale: 'minor', bpm: 90, metronome: false, countIn: true, snap: true, micGain: 1, monitor: false, monitorFx: true, monitorTune: true, cleanUp: true, latencyMs: 0, micId: '', ...saved },
     listeners: new Set(),
     onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
     set(patch) {
@@ -191,6 +191,7 @@ function micManager(app) {
       this.analyser.fftSize = 2048;
       this.source.connect(this.input);
       this.input.connect(this.analyser);
+      await loadLiveTune(ctx); // so "Hear myself" can include live auto-tune
       this.monitor(app.settings.monitor);
       return true;
     },
@@ -257,7 +258,7 @@ export function micPanel(app, { compact = false } = {}) {
     c.checked = Boolean(app.settings[key]);
     c.addEventListener('change', () => {
       app.set({ [key]: c.checked });
-      if (key === 'monitor' || key === 'monitorFx') app.mic.monitor(app.settings.monitor);
+      if (key === 'monitor' || key === 'monitorFx' || key === 'monitorTune') app.mic.monitor(app.settings.monitor);
     });
     return h('label', { class: 'check', title }, c, label);
   };
@@ -303,6 +304,7 @@ export function micPanel(app, { compact = false } = {}) {
       h('label', { class: 'ms-slider' }, 'Mic volume', gain),
       compact ? null : check('monitor', 'Hear myself (use headphones!)', 'Plays your voice back in your headphones while recording'),
       compact ? null : check('monitorFx', 'with the voice effect', 'You hear the effect/reverb of the track while singing'),
+      compact ? null : check('monitorTune', 'with live auto-tune', 'Hear the track’s auto-tune in your headphones while you sing. Your recording stays natural; the final auto-tune is added after.'),
     ),
     compact ? null : h('div', { class: 'ms-mic-row' },
       check('cleanUp', 'Clean up noise after recording', 'Removes rumble, lowers background hiss between lines, evens the volume'),

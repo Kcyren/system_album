@@ -2,7 +2,7 @@
 // split / move / trim clips, voice effects + auto-tune per track, mix, export.
 import {
   audio, liveMaster, makeOut, offline, voiceChain, VOICE_FX, TUNE_STYLES, processVoice, encodeWav,
-  analyseSong, cleanVoice, peaksOf, recorderNode, store, load, bufferToStore, bufferFromStore, NOTE_NAMES, playPad, INSTRUMENTS, sends,
+  analyseSong, cleanVoice, peaksOf, recorderNode, store, load, liveTuneSettings, bufferToStore, bufferFromStore, NOTE_NAMES, playPad, INSTRUMENTS, sends,
 } from './engine.js';
 import { micPanel } from './app.js';
 import { L, ic, setL } from './icons.js';
@@ -354,13 +354,24 @@ export function songView(app) {
     monitorInput() {
       const t = trackById(sel.track);
       const fx = app.settings.monitorFx ? (t?.kind === 'voice' ? t.fx : 'studio') : 'clean';
-      if (!mon || mon.fx !== fx) {
+      const tune = app.settings.monitorTune && t?.kind === 'voice' ? (t.tune || 'off') : 'off';
+      const sig = `${fx}|${tune}|${app.settings.key}|${app.settings.scale}`;
+      if (!mon || mon.sig !== sig) {
         mon?.chain.output.disconnect();
-        const chainNodes = voiceChain(audio(), fx);
+        mon?.tuner?.disconnect();
+        const ctx = audio();
+        const chainNodes = voiceChain(ctx, fx);
         chainNodes.output.connect(liveMaster());
-        mon = { fx, chain: chainNodes };
+        let tuner = null;
+        if (tune !== 'off') {
+          try {
+            tuner = new AudioWorkletNode(ctx, 'sa-live-tune', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: liveTuneSettings(tune, app.settings.key, app.settings.scale) });
+            tuner.connect(chainNodes.input);
+          } catch { tuner = null; } // processor not loaded yet: plain monitoring
+        }
+        mon = { sig, chain: chainNodes, tuner };
       }
-      return mon.chain.input;
+      return mon.tuner || mon.chain.input;
     },
   };
 

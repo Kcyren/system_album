@@ -316,6 +316,7 @@ views.music = () => {
       api,
       upload,
       features: S.features,
+      tracks: S.tracks.map((t) => ({ id: t.id, title: t.title, lyrics: t.lyrics || '' })),
       useFile: (file) => {
         S.pendingMedia = file;
         openTab('tracks', 'new');

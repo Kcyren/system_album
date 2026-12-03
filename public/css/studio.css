@@ -792,3 +792,18 @@ table.simple td:last-child { text-align: right; }
 .ms-secdot { width: 12px; height: 12px; border-radius: 3px; }
 .ms-clipbar select { max-width: 260px; }
 @media (max-width: 650px) { .ms-addsec { padding: 2px 6px; } }
+
+/* ---------- Lyrics teleprompter ---------- */
+.ms-lyrics > summary { cursor: pointer; font-weight: 700; }
+.ms-lyrics[open] > summary { margin-bottom: 10px; }
+.ms-lyr-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ms-lyr-tools select { max-width: 240px; }
+.ms-lyr-edit { width: 100%; min-height: 200px; resize: vertical; background: #0b1020; color: #eaf0ff; border: 1px solid #3a4767; border-radius: 8px; padding: 12px; font: 500 15px/1.6 'DM Sans', sans-serif; }
+.ms-lyr-edit[hidden], .ms-lyr-view[hidden] { display: none; }
+.ms-lyr-view { position: relative; max-height: 260px; overflow-y: auto; padding: 60px 16px 120px; border-radius: 10px; background: linear-gradient(180deg, #070a16 0%, #0b1020 50%, #070a16 100%); border: 1px solid #1f2843; scroll-behavior: smooth; mask-image: linear-gradient(180deg, transparent, #000 18%, #000 75%, transparent); }
+.ms-lyr-view p { margin: 0; padding: 6px 4px; font: 700 22px/1.35 'Space Grotesk', sans-serif; color: #56627f; cursor: pointer; transition: color .2s, transform .2s; }
+.ms-lyr-view p.gap { min-height: 18px; padding: 2px; }
+.ms-lyr-view p.cur { color: #fff; transform: scale(1.03); transform-origin: left center; }
+.ms-lyr-view p.next { color: #a9b5cf; }
+@media (max-width: 650px) { .ms-lyr-view p { font-size: 18px; } }
+.ms-lyr-view { overflow-x: hidden; max-height: 230px; }

@@ -6,6 +6,7 @@ import {
 } from './engine.js';
 import { micPanel } from './app.js';
 import { pianoRoll } from './pianoroll.js';
+import { lyricsPanel } from './lyrics.js';
 import { loadInstrument, trackTone, masterBuffer } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
@@ -26,6 +27,7 @@ export function songView(app) {
   const busy = new Map(); // trackId -> progress 0..1
   let project = { tracks: [] };
   let sel = { track: null, clip: null, section: null };
+  let lyr = null; // lyrics teleprompter (created below)
   let pos = 0;
   let pps = 40;
   const undoStack = [];
@@ -106,6 +108,7 @@ export function songView(app) {
     render();
     prepareAll();
     ensureNotes();
+    lyr?.reload();
     app.song.onOpen?.();
   }
 
@@ -414,6 +417,7 @@ export function songView(app) {
       persistLocal();
       prepareAll();
       ensureNotes();
+      lyr?.reload();
       app.song.onOpen?.();
     },
     position: () => (live ? now() : pos),
@@ -728,6 +732,7 @@ export function songView(app) {
     exportNote);
 
   function drawPlayhead(t = live ? now() : pos) {
+    lyr?.update(t);
     const ph = tl.querySelector('.ms-playhead');
     if (ph) ph.style.transform = `translateX(${HEAD + Math.max(0, t) * pps}px)`;
     const bar = Math.floor(Math.max(0, t) / barSec()) + 1;
@@ -1232,6 +1237,7 @@ export function songView(app) {
   function key(e) {
     const k = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
+    if (!mod && lyr?.key(e)) { e.preventDefault(); return; }
     // with the dock open, the computer keyboard plays the instrument (Space still plays the song)
     if (dockTab === 'pads' && k !== ' ' && !mod && app.view('beats').api.key(e)) return;
     if (dockTab === 'keys' && k !== ' ' && !mod) { app.view('keys').key(e); return; }
@@ -1398,7 +1404,9 @@ export function songView(app) {
     tbtn(L('piano', 'New melody (draw notes)'), 'An empty melody clip you fill with the mouse in the piano roll', () => newNotesClip('keys')),
     tbtn(L('grid', 'New drum part (draw hits)'), 'An empty drum clip you fill in the drum editor', () => newNotesClip('pads')));
 
+  lyr = lyricsPanel(app, { project: () => project, now: () => (live ? now() : pos), isPlaying: () => Boolean(live), changed: () => save(), tracks: app.tracks || [] });
   const el = h('div', { class: 'ms-song' },
+    lyr.el,
     h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, secBar, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),

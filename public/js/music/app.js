@@ -12,7 +12,7 @@ import { L, ic, setL } from './icons.js';
 
 const SETTINGS_KEY = 'sa_music_settings';
 
-export function musicStudio({ toast, useFile, api, upload, features }) {
+export function musicStudio({ toast, useFile, api, upload, features, tracks = [] }) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { saved = {}; }
   const app = {
@@ -28,6 +28,7 @@ export function musicStudio({ toast, useFile, api, upload, features }) {
     },
     keyLabel() { return `${NOTE_NAMES[this.settings.key]} ${this.settings.scale}`; },
     customPads: new Map(),
+    tracks, // the artist's site tracks (for lyrics)
     song: null,
     go: null,
     mic: null,

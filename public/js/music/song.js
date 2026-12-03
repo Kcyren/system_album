@@ -9,7 +9,7 @@ import { L, ic, setL } from './icons.js';
 
 const COLORS = ['#5b86ff', '#ff5d73', '#7ee0a1', '#ffb347', '#b07cff', '#5fd0c9', '#ff7aa8', '#ffd36b'];
 const KIND_ICON = { beat: 'drum', voice: 'mic', keys: 'piano', audio: 'music' };
-const HEAD = 196; // width of the track headers (px)
+let HEAD = 196; // width of the track headers (px); narrower on phones
 let uid = 0;
 const newId = (p) => `${p}${Date.now().toString(36)}${(uid += 1).toString(36)}`;
 const fmtTime = (t) => `${t < 0 ? '-' : ''}${Math.floor(Math.abs(t) / 60)}:${(Math.abs(t) % 60).toFixed(1).padStart(4, '0')}`;
@@ -680,6 +680,7 @@ export function songView(app) {
   }
 
   function render() {
+    if (tl.clientWidth) HEAD = tl.clientWidth < 560 ? 116 : 196;
     const len = Math.max(60, songEnd() + 30, pos + 15);
     const width = Math.ceil(len * pps);
     const beatPx = beatSec() * pps;
@@ -731,10 +732,10 @@ export function songView(app) {
       return h('div', { class: 'ms-row' }, headEl, lane);
     });
     const corner = h('div', { class: 'ms-corner' }, 'Bars');
-    const grid = h('div', { class: 'ms-grid', style: `width:${HEAD + width}px` },
+    const grid = h('div', { class: 'ms-grid', style: `width:${HEAD + width}px;--head:${HEAD}px` },
       h('div', { class: 'ms-row ms-ruler-row' }, corner, ruler),
       ...rows,
-      rows.length ? null : h('div', { class: 'ms-empty' },
+      rows.length ? null : h('div', { class: 'ms-empty', style: `max-width:${Math.max(240, (tl.clientWidth || 680) - 40)}px` },
         h('p', {}, h('b', {}, 'Start your song'), ' — import a downloaded instrumental, make a beat, or just press Record.'),
         h('div', { class: 'form-actions' },
           tbtn(L('import', 'Import instrumental'), 'MP3 / WAV / M4A', () => fileIn.click(), 'btn primary'),
@@ -1023,6 +1024,9 @@ export function songView(app) {
     h('p', { class: 'hint' }, 'Shortcuts: Space play · R record · S split · Delete remove clip · ← → move a beat (Shift: a bar) · Ctrl+Z undo · Ctrl + scroll / pinch to zoom. While Pads & keys is open, your computer keys play the instrument instead.'),
     dock,
   );
+  // re-layout when the screen size changes (phone rotate, window resize)
+  let lastW = 0;
+  new ResizeObserver(() => { const w = tl.clientWidth; if (w && Math.abs(w - lastW) > 40) { lastW = w; render(); } }).observe(tl);
   render();
   restore();
   return {

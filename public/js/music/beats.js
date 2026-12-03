@@ -482,7 +482,7 @@ export function beatsView(app) {
         dragChip));
   const padsPanel = h('div', { class: 'panel' },
       h('div', { class: 'ms-transport' }, h('h3', {}, L('grid', 'Pads')), h('span', { class: 'ms-banks' }, ...bankBtns), editToggle,
-        h('label', { class: 'check', title: 'While the beat plays, pads you hit are saved into the pattern, on time' }, tapToggle, L('record', 'Tap into the beat'))),
+        h('label', { class: 'check', title: 'While the beat plays, pads you hit are saved into the pattern, on time' }, tapToggle, 'Tap into the beat (saves your pad hits into the pattern)')),
       h('p', { class: 'hint' }, 'Tap the pads or use your keyboard: 1 2 3 4 / Q W E R / A S D F / Z X C V. 808 bass and Chord stab follow the song key.'),
       h('div', { class: 'ms-padrig' }, padsEl),
       padEdit);

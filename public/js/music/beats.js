@@ -29,12 +29,12 @@ export function beatsView(app) {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('sa_beat') || 'null'); } catch { saved = null; }
   const fromPreset = (id) => ({ bars: 1, preset: id, swing: PRESETS[id].swing, chords: PRESETS[id].chords, rows: ROW_PADS.map((pad, i) => ({ pad, steps: P(PRESETS[id].rows[i]), mute: false })), drumVol: 0.9, chordVol: 0.6, chordSound: 'pad' });
-  let pat = saved?.rows?.length === 8 ? saved : fromPreset('boombap');
+  let pat = saved?.rows?.length ? saved : fromPreset('boombap');
   pat.bars = pat.bars || 1;
   const total = () => STEPS * pat.bars;
   let page = 0; // which bar the grid shows
   let follow = true;
-  const savePat = () => { try { localStorage.setItem('sa_beat', JSON.stringify(pat)); } catch { /* ignore */ } };
+  const savePat = () => { try { localStorage.setItem('sa_beat', JSON.stringify(pat)); } catch { /* ignore */ } app.changed?.(); };
 
   // your own sounds on pads (kept in this browser)
   (async () => {
@@ -501,6 +501,17 @@ export function beatsView(app) {
     hide: stop,
     show() { el.replaceChildren(seqPanel, padsPanel, lpPanel); }, // parts may have been lent to the Song's dock
     api: {
+      getPattern: () => JSON.parse(JSON.stringify(pat)),
+      setPattern(p) {
+        if (!p?.rows?.length) return;
+        stop();
+        pat = { ...fromPreset('empty'), ...p };
+        page = 0;
+        try { localStorage.setItem('sa_beat', JSON.stringify(pat)); } catch { /* ignore */ }
+        chordSel.value = pat.chords;
+        swing.value = String(pat.swing);
+        drawGrid();
+      },
       parts: { seqPanel, padsPanel },
       renderBeat: (bars) => renderBars(bars || Number(barsSel.value)),
       beatName: () => `Beat ${NOTE_NAMES[app.settings.key]}${app.settings.scale === 'minor' ? 'm' : ''} ${app.settings.bpm}`,

@@ -84,9 +84,11 @@ export function songView(app) {
 
   // ---------------------------------------------------------- saving
   let saveTimer = 0;
+  const persistLocal = () => store('project', JSON.parse(JSON.stringify(project)));
   const save = () => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => store('project', JSON.parse(JSON.stringify(project))), 400);
+    saveTimer = setTimeout(persistLocal, 400);
+    app.changed?.(); // online autosave (cloud.js)
   };
   const saveBuf = (id) => store(`buf:${id}`, bufferToStore(bufs.get(id)));
   async function restore() {
@@ -101,6 +103,7 @@ export function songView(app) {
     project = p;
     render();
     prepareAll();
+    app.song.onOpen?.();
   }
 
   // ---------------------------------------------------------- tracks
@@ -321,6 +324,27 @@ export function songView(app) {
   let mon = null;
   app.song = {
     addBuffer,
+    // ---- for online saving (cloud.js)
+    meta: () => project,
+    bufIds: () => [...new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.bufId)))].filter((id) => bufs.has(id)),
+    getBuffer: (id) => bufs.get(id),
+    exportData: () => { const copy = JSON.parse(JSON.stringify(project)); delete copy.cloudAudio; delete copy.cloudId; return copy; },
+    persistLocal,
+    openProject(p, map) {
+      stopPlayback(false);
+      for (const [id, b] of map) { bufs.set(id, b); saveBuf(id); }
+      for (const t of p.tracks || []) t.clips = (t.clips || []).filter((c) => bufs.has(c.bufId));
+      project = { tracks: [], ...p };
+      sel = { track: null, clip: null };
+      pos = 0;
+      undoStack.length = 0;
+      redoStack.length = 0;
+      render();
+      clearTimeout(saveTimer);
+      persistLocal();
+      prepareAll();
+      app.song.onOpen?.();
+    },
     position: () => (live ? now() : pos),
     isPlaying: () => Boolean(live),
     play: (from) => { if (rec) return null; play(from ?? pos); return live && { t0: live.t0, pos0: live.pos0 }; },

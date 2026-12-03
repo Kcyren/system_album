@@ -7,11 +7,12 @@ import { beatsView } from './beats.js';
 import { keysView } from './keys.js';
 import { tunerView } from './tuner.js';
 import { launchpad } from './launchpad.js';
+import { cloudBar } from './cloud.js';
 import { L, ic, setL } from './icons.js';
 
 const SETTINGS_KEY = 'sa_music_settings';
 
-export function musicStudio({ toast, useFile }) {
+export function musicStudio({ toast, useFile, api, upload, features }) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { saved = {}; }
   const app = {
@@ -23,6 +24,7 @@ export function musicStudio({ toast, useFile }) {
       Object.assign(this.settings, patch);
       try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch { /* private mode */ }
       for (const fn of this.listeners) fn(patch);
+      if ('key' in patch || 'scale' in patch || 'bpm' in patch) this.changed?.();
     },
     keyLabel() { return `${NOTE_NAMES[this.settings.key]} ${this.settings.scale}`; },
     customPads: new Map(),
@@ -110,6 +112,7 @@ export function musicStudio({ toast, useFile }) {
 
   // the song view owns the project; make it first so other views can add to it
   made.song = songView(app);
+  const cloud = cloudBar(app, { api, upload, features });
   let start = 'song';
   try { start = localStorage.getItem('sa_music_tab') || 'song'; } catch { /* ignore */ }
   go(tabs.some(([id]) => id === start) ? start : 'song');
@@ -142,7 +145,7 @@ export function musicStudio({ toast, useFile }) {
       type: 'button', class: 'ms-goal', onclick: () => { go(tab); showTip(tip); startBox.hidden = true; }, // tidy: the chooser steps aside once you've picked
     }, ic(iconName), h('b', {}, title), h('small', {}, sub)))));
   app.showStart = () => { startBox.hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); try { localStorage.removeItem('sa_music_start'); } catch { /* ignore */ } };
-  const el = h('div', { class: 'ms' }, startBox, settingsBar, tabBar, tipBar, body);
+  const el = h('div', { class: 'ms' }, cloud.el, startBox, settingsBar, tabBar, tipBar, body);
   return {
     el,
     leave() {
@@ -151,6 +154,7 @@ export function musicStudio({ toast, useFile }) {
       for (const v of Object.values(made)) v?.hide?.();
       app.mic.close();
       app.lp.close();
+      cloud.leave();
     },
   };
 }

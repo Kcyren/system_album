@@ -33,6 +33,7 @@ const KINDS = {
   cover: { folder: 'tracks/covers', types: IMAGE },
   album: { folder: 'albums', types: IMAGE },
   photo: { folder: 'profile', types: IMAGE },
+  music: { folder: 'music', types: AUDIO }, // Music Studio recordings and imports
 };
 
 router.post('/uploads', async (req, res) => {
@@ -122,6 +123,7 @@ router.get('/features', async (req, res) => {
     emails: v3 && emailsEnabled(),
     emailSetup: emailsEnabled() ? (v3 ? 'ready' : 'needs-migration') : 'not-configured',
     maxUploadMb: config.maxUploadMb,
+    music: (await schemaFeatures()).v8,
   });
 });
 
@@ -512,3 +514,79 @@ router.delete('/subscribers/:id', async (req, res) => {
 });
 
 module.exports = { router };
+
+// ========================================================== music studio
+// Songs made in the Music Studio, saved online so they open on any device.
+// Audio files are uploaded to storage (kind "music"); a project stores
+// { bufId: path } for them plus the song itself (tracks, clips, effects...).
+const MUSIC_ID = /^[a-z0-9]{12,40}$/;
+const MUSIC_PATH = /^music\/\d{4}\/[a-z0-9]{20}\.(mp3|m4a|aac|wav|ogg|weba|flac)$/;
+const VERSION_GAP_MS = 10 * 60 * 1000; // a new restore point at most every 10 minutes
+const KEEP_VERSIONS = 30;
+
+async function needMusic() {
+  if (!(await schemaFeatures()).v8) throw new HttpError(503, 'Online saving needs a one-time database update: run supabase/migrations/008_music_projects.sql in the Supabase SQL Editor.');
+}
+const musicId = (id) => {
+  if (!MUSIC_ID.test(String(id))) throw bad('Unknown song.');
+  return String(id);
+};
+
+router.get('/music/projects', async (req, res) => {
+  await needMusic();
+  const rows = must(await db.from('music_projects').select('id,title,created_at,updated_at').order('updated_at', { ascending: false }).limit(200));
+  res.json(rows.map((r) => ({ id: r.id, title: r.title, createdAt: r.created_at, updatedAt: r.updated_at })));
+});
+
+router.get('/music/projects/:id', async (req, res) => {
+  await needMusic();
+  const row = must(await db.from('music_projects').select('id,title,data,updated_at').eq('id', musicId(req.params.id)).maybeSingle(), 'That song was not found.');
+  const audio = Object.fromEntries(Object.entries(row.data?.audio || {}).map(([buf, path]) => [buf, fileUrl(path)]));
+  res.json({ id: row.id, title: row.title, data: row.data, audioUrls: audio, updatedAt: row.updated_at });
+});
+
+router.put('/music/projects/:id', async (req, res) => {
+  await needMusic();
+  const id = musicId(req.params.id);
+  const { title, data } = req.body || {};
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw bad('Nothing to save.');
+  const audio = data.audio && typeof data.audio === 'object' ? data.audio : {};
+  for (const [buf, path] of Object.entries(audio)) {
+    if (!/^[a-z0-9]{4,40}$/i.test(buf) || typeof path !== 'string' || !MUSIC_PATH.test(path)) throw bad('A saved audio file is not valid.');
+  }
+  const name = text(title, { name: 'Song name', max: 120 }) || 'Untitled song';
+  const now = new Date().toISOString();
+  const existing = must(await db.from('music_projects').select('audio_paths').eq('id', id).maybeSingle());
+  const paths = [...new Set([...(existing?.audio_paths || []), ...Object.values(audio)])];
+  must(await db.from('music_projects').upsert({ id, title: name, data, audio_paths: paths, updated_at: now }));
+  // restore points
+  const last = must(await db.from('music_project_versions').select('saved_at').eq('project_id', id).order('saved_at', { ascending: false }).limit(1));
+  if (!last.length || Date.now() - new Date(last[0].saved_at).getTime() > VERSION_GAP_MS || req.body.checkpoint) {
+    must(await db.from('music_project_versions').insert({ project_id: id, title: name, data }));
+    const old = must(await db.from('music_project_versions').select('id').eq('project_id', id).order('saved_at', { ascending: false }).range(KEEP_VERSIONS, KEEP_VERSIONS + 200));
+    if (old.length) must(await db.from('music_project_versions').delete().in('id', old.map((v) => v.id)));
+  }
+  res.json({ id, title: name, updatedAt: now });
+});
+
+router.get('/music/projects/:id/versions', async (req, res) => {
+  await needMusic();
+  const rows = must(await db.from('music_project_versions').select('id,title,saved_at').eq('project_id', musicId(req.params.id)).order('saved_at', { ascending: false }).limit(KEEP_VERSIONS));
+  res.json(rows.map((v) => ({ id: v.id, title: v.title, savedAt: v.saved_at })));
+});
+
+router.get('/music/projects/:id/versions/:vid', async (req, res) => {
+  await needMusic();
+  const v = must(await db.from('music_project_versions').select('id,title,data,saved_at').eq('project_id', musicId(req.params.id)).eq('id', Number(req.params.vid) || 0).maybeSingle(), 'That version was not found.');
+  const audio = Object.fromEntries(Object.entries(v.data?.audio || {}).map(([buf, path]) => [buf, fileUrl(path)]));
+  res.json({ id: v.id, title: v.title, data: v.data, audioUrls: audio, savedAt: v.saved_at });
+});
+
+router.delete('/music/projects/:id', async (req, res) => {
+  await needMusic();
+  const id = musicId(req.params.id);
+  const row = must(await db.from('music_projects').select('audio_paths').eq('id', id).maybeSingle(), 'That song was not found.');
+  must(await db.from('music_projects').delete().eq('id', id));
+  await removeFiles((row.audio_paths || []).filter((path) => MUSIC_PATH.test(path)));
+  res.json({ ok: true });
+});

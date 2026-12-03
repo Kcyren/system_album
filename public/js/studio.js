@@ -313,6 +313,9 @@ views.music = () => {
     if (!root.isConnected) return;
     const studio = musicStudio({
       toast,
+      api,
+      upload,
+      features: S.features,
       useFile: (file) => {
         S.pendingMedia = file;
         openTab('tracks', 'new');

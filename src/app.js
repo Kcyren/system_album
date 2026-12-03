@@ -47,6 +47,8 @@ app.use((req, res, next) => {
   next();
 });
 
+// Music Studio projects (tracks, clips, notes) can be bigger than other requests.
+app.use('/api/studio/music', express.json({ limit: '3mb' }));
 app.use(express.json({ limit: '100kb' }));
 
 // ---------------------------------------------------------------------- api

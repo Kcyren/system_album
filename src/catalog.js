@@ -12,8 +12,8 @@ const TRACK_FIELDS =
 let featureCache = null;
 async function schemaFeatures() {
   const cached = featureCache;
-  if (cached && ((cached.value.v2 && cached.value.stats && cached.value.v3 && cached.value.v4 && cached.value.v6 && cached.value.v7) || Date.now() - cached.at < 60 * 1000)) return cached.value;
-  const [tracksCheck, statsCheck, v3Check, v4Check, v6Check, v7Check] = await Promise.all([
+  if (cached && ((cached.value.v2 && cached.value.stats && cached.value.v3 && cached.value.v4 && cached.value.v6 && cached.value.v7 && cached.value.v8) || Date.now() - cached.at < 60 * 1000)) return cached.value;
+  const [tracksCheck, statsCheck, v3Check, v4Check, v6Check, v7Check, v8Check] = await Promise.all([
     db.from('tracks').select('lyrics,waveform').limit(1),
     db.from('play_daily').select('day').limit(1),
     db.from('profile').select('featured_track_id').limit(1).then(async (r) => (r.error ? r : db.from('tracks').select('announced_at').limit(1))),
@@ -21,8 +21,9 @@ async function schemaFeatures() {
       .then(async (r) => (r.error ? r : db.from('listeners').select('visitor').limit(1))),
     db.from('tracks').select('edit').limit(1),
     db.from('tracks').select('lyrics_ends').limit(1),
+    db.from('music_projects').select('id').limit(1),
   ]);
-  const value = { v2: !tracksCheck.error, stats: !statsCheck.error, v3: !v3Check.error, v4: !v4Check.error, v6: !v6Check.error, v7: !v7Check.error };
+  const value = { v2: !tracksCheck.error, stats: !statsCheck.error, v3: !v3Check.error, v4: !v4Check.error, v6: !v6Check.error, v7: !v7Check.error, v8: !v8Check.error };
   featureCache = { value, at: Date.now() };
   return value;
 }

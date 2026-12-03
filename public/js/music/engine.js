@@ -1359,3 +1359,79 @@ export function trackTone(ctx, { eqLow = 0, eqMid = 0, eqHigh = 0, comp = 0 } = 
   }
   return { input: low, output };
 }
+
+// ------------------------------------------------------- MP3 + ZIP export
+// MP3 encoder (lamejs, LGPL) loaded from the CDN only when first needed.
+let lamePromise = null;
+function loadLame() {
+  if (window.lamejs) return Promise.resolve(window.lamejs);
+  if (!lamePromise) {
+    lamePromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js';
+      s.onload = () => (window.lamejs ? resolve(window.lamejs) : reject(new Error('MP3 encoder did not load')));
+      s.onerror = () => { lamePromise = null; reject(new Error('Could not download the MP3 encoder (offline?)')); };
+      document.head.append(s);
+    });
+  }
+  return lamePromise;
+}
+export async function encodeMp3(buffer, kbps = 256, onProgress) {
+  const lame = await loadLame();
+  let buf = buffer;
+  if (![32000, 44100, 48000].includes(buf.sampleRate)) {
+    const ctx = offline(buf.duration, 44100);
+    const s = ctx.createBufferSource();
+    s.buffer = buf;
+    s.connect(ctx.destination);
+    s.start();
+    buf = await ctx.startRendering();
+  }
+  const ch = Math.min(2, buf.numberOfChannels);
+  const enc = new lame.Mp3Encoder(ch, buf.sampleRate, kbps);
+  const toInt = (f) => { const out = new Int16Array(f.length); for (let i = 0; i < f.length; i += 1) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; } return out; };
+  const left = toInt(buf.getChannelData(0));
+  const right = ch > 1 ? toInt(buf.getChannelData(1)) : null;
+  const parts = [];
+  const block = 1152 * 40;
+  for (let i = 0; i < left.length; i += block) {
+    const l = left.subarray(i, i + block);
+    const data = right ? enc.encodeBuffer(l, right.subarray(i, i + block)) : enc.encodeBuffer(l);
+    if (data.length) parts.push(new Uint8Array(data));
+    if ((i / block) % 20 === 0) { onProgress?.(i / left.length); await pause(); }
+  }
+  const end = enc.flush();
+  if (end.length) parts.push(new Uint8Array(end));
+  return new Blob(parts, { type: 'audio/mpeg' });
+}
+
+// Tiny ZIP writer (files stored as-is) for "Download stems".
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n += 1) { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (bytes) => { let c = 0xffffffff; for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+export async function makeZip(files) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, blob } of files) {
+    const data = new Uint8Array(await blob.arrayBuffer());
+    const fname = enc.encode(name);
+    const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(8, 0, true);
+    local.setUint32(14, crc, true); local.setUint32(18, data.length, true); local.setUint32(22, data.length, true);
+    local.setUint16(26, fname.length, true);
+    chunks.push(local.buffer, fname, data);
+    const cd = new DataView(new ArrayBuffer(46));
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true);
+    cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, data.length, true);
+    cd.setUint16(28, fname.length, true); cd.setUint32(42, offset, true);
+    central.push(cd.buffer, fname);
+    offset += 30 + fname.length + data.length;
+  }
+  const cdSize = central.reduce((n, b) => n + (b.byteLength ?? b.length), 0);
+  const endRec = new DataView(new ArrayBuffer(22));
+  endRec.setUint32(0, 0x06054b50, true); endRec.setUint16(8, files.length, true); endRec.setUint16(10, files.length, true);
+  endRec.setUint32(12, cdSize, true); endRec.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, endRec.buffer], { type: 'application/zip' });
+}

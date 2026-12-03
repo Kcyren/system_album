@@ -7,7 +7,7 @@ import {
 import { micPanel } from './app.js';
 import { pianoRoll } from './pianoroll.js';
 import { lyricsPanel } from './lyrics.js';
-import { loadInstrument, trackTone, masterBuffer } from './engine.js';
+import { loadInstrument, trackTone, masterBuffer, encodeMp3, makeZip } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
 const COLORS = ['#5b86ff', '#ff5d73', '#7ee0a1', '#ffb347', '#b07cff', '#5fd0c9', '#ff7aa8', '#ffd36b'];
@@ -190,11 +190,12 @@ export function songView(app) {
   }
 
   // ---------------------------------------------------- audio graph
-  function buildGraph(ctx, out, from, when) {
+  function buildGraph(ctx, out, from, when, only = null) {
     const anySolo = project.tracks.some((t) => t.solo);
     const sources = [];
     for (const t of project.tracks) {
-      if (t.mute || (anySolo && !t.solo) || !t.clips.length) continue;
+      if (!t.clips.length) continue;
+      if (only ? t.id !== only : (t.mute || (anySolo && !t.solo))) continue;
       const vc = voiceChain(ctx, t.fx || 'clean');
       const g = ctx.createGain();
       g.gain.value = t.vol ?? 1;
@@ -542,27 +543,51 @@ export function songView(app) {
   }
 
   // ---------------------------------------------------------- export
-  async function renderMix() {
+  // the whole song (or one track for stems) as audio
+  async function renderAudio({ only = null, master = app.settings.master !== false } = {}) {
     const end = songEnd();
     if (!end) { toast('Add or record something first.'); return null; }
     exportNote.textContent = 'Preparing effects…';
     await Promise.all(project.tracks.map((t) => prepare(t)));
-    const make = async (rate) => {
-      exportNote.textContent = 'Mixing your song…';
-      const ctx = offline(end + 2.5, rate);
-      const out = makeOut(ctx);
-      buildGraph(ctx, out, 0, 0);
-      let mixed = await ctx.startRendering();
-      if (app.settings.master !== false) {
-        exportNote.textContent = 'Mastering (making it loud and clear)…';
-        mixed = (await masterBuffer(mixed)).buffer;
+    exportNote.textContent = only ? `Rendering ${trackById(only)?.name || 'track'}…` : 'Mixing your song…';
+    const ctx = offline(end + 2.5, 44100);
+    buildGraph(ctx, makeOut(ctx), 0, 0, only);
+    let mixed = await ctx.startRendering();
+    if (master && !only) {
+      exportNote.textContent = 'Mastering (making it loud and clear)…';
+      mixed = (await masterBuffer(mixed)).buffer;
+    }
+    return mixed;
+  }
+  async function songFile(format) {
+    const buf = await renderAudio();
+    if (!buf) return null;
+    if (format === 'mp3') {
+      try {
+        exportNote.textContent = 'Making the MP3…';
+        const mp3 = await encodeMp3(buf, 320, (p) => { exportNote.textContent = `Making the MP3… ${Math.round(p * 100)}%`; });
+        exportNote.textContent = '';
+        return new File([mp3], `${songName()}.mp3`, { type: 'audio/mpeg' });
+      } catch (e) {
+        toast(`${e.message} — using WAV instead.`);
       }
-      return encodeWav(mixed);
-    };
-    let wav = await make(44100);
-    if (wav.size > 45 * 1024 * 1024) wav = await make(32000); // keeps long songs under the upload limit
+    }
     exportNote.textContent = '';
-    return wav;
+    return new File([encodeWav(buf)], `${songName()}.wav`, { type: 'audio/wav' });
+  }
+  const saveFile = (blob, name) => { const a = h('a', { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+  async function exportStems() {
+    const used = project.tracks.filter((t) => t.clips.length);
+    if (!used.length) return toast('Add or record something first.');
+    const files = [];
+    for (const t of used) {
+      const buf = await renderAudio({ only: t.id, master: false });
+      files.push({ name: `${String(files.length + 1).padStart(2, '0')} ${t.name.replace(/[\/:*?"<>|]/g, '')}.wav`, blob: encodeWav(buf) });
+    }
+    exportNote.textContent = 'Packing the ZIP…';
+    saveFile(await makeZip(files), `${songName()} - stems.zip`);
+    exportNote.textContent = '';
+    toast(`${files.length} stems saved (each track on its own, same length, effects included).`);
   }
   const songName = () => project.title || `My song ${new Date().toISOString().slice(0, 10)}`;
 
@@ -702,27 +727,20 @@ export function songView(app) {
   const exportBar = h('div', { class: 'ms-export' },
     tbtn(L('send', 'Publish as a new track'), 'Mix the song and open it in “New recording” so you can publish it', async (e) => {
       e.target.disabled = true;
-      try { const wav = await renderMix(); if (wav) app.useFile(new File([wav], `${songName()}.wav`, { type: 'audio/wav' })); } finally { e.target.disabled = false; }
+      try { const file = await songFile('mp3'); if (file) app.useFile(file); } finally { e.target.disabled = false; }
     }, 'btn primary'),
-    tbtn(L('download', 'Download (WAV)'), 'Save the mixed song to this device', async (e) => {
+    tbtn(L('download', 'Download MP3'), 'Small file, great for sharing (320 kbps)', async (e) => {
       e.target.disabled = true;
-      try {
-        const wav = await renderMix();
-        if (wav) { const a = h('a', { href: URL.createObjectURL(wav), download: `${songName()}.wav` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); }
-      } finally { e.target.disabled = false; }
+      try { const f = await songFile('mp3'); if (f) saveFile(f, f.name); } finally { e.target.disabled = false; }
     }),
-    tbtn(L('trash', 'New project'), 'Start again with an empty song', async () => {
-      if (!confirm('Start a new song? The current one will be removed from this browser (download it first if you want to keep it).')) return;
-      stopPlayback(false);
-      const ids = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.bufId)));
-      remember();
-      project = { tracks: [] };
-      pos = 0;
-      for (const id of ids) store(`buf:${id}`, undefined);
-      undoStack.length = 0;
-      render();
-      save();
-    }, 'btn small danger'),
+    tbtn(L('download', 'Download WAV'), 'Best quality, for release and distributors', async (e) => {
+      e.target.disabled = true;
+      try { const f = await songFile('wav'); if (f) saveFile(f, f.name); } finally { e.target.disabled = false; }
+    }),
+    tbtn(L('layers', 'Download stems (ZIP)'), 'Every track as its own WAV file, for a mix engineer', async (e) => {
+      e.target.disabled = true;
+      try { await exportStems(); } finally { e.target.disabled = false; }
+    }),
     (() => {
       const c = h('input', { type: 'checkbox' });
       c.checked = app.settings.master !== false;

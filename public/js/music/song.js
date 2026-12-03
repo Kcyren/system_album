@@ -5,6 +5,8 @@ import {
   analyseSong, cleanVoice, peaksOf, recorderNode, store, load, liveTuneSettings, bufferToStore, bufferFromStore, NOTE_NAMES, playPad, INSTRUMENTS, sends,
 } from './engine.js';
 import { micPanel } from './app.js';
+import { pianoRoll } from './pianoroll.js';
+import { loadInstrument } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
 const COLORS = ['#5b86ff', '#ff5d73', '#7ee0a1', '#ffb347', '#b07cff', '#5fd0c9', '#ff7aa8', '#ffd36b'];
@@ -98,11 +100,12 @@ export function songView(app) {
       for (const c of t.clips) {
         if (!bufs.has(c.bufId)) { const b = bufferFromStore(await load(`buf:${c.bufId}`)); if (b) bufs.set(c.bufId, b); }
       }
-      t.clips = t.clips.filter((c) => bufs.has(c.bufId));
+      t.clips = t.clips.filter((c) => bufs.has(c.bufId) || c.notes);
     }
     project = p;
     render();
     prepareAll();
+    ensureNotes();
     app.song.onOpen?.();
   }
 
@@ -127,6 +130,49 @@ export function songView(app) {
     render();
     save();
     return { track: t, clip: c };
+  }
+  // ---- melody / drum clips made of notes (editable in the piano roll)
+  async function renderNotes(c) {
+    const pads = c.inst === 'pads';
+    if (!pads) { const sid = INSTRUMENTS[c.inst]?.sampled; if (sid) await loadInstrument(sid).catch(() => {}); }
+    const end = Math.max(c.dur || 0, ...c.notes.map((n) => n.t + n.d));
+    const ctx = offline(end + 2);
+    const out = makeOut(ctx);
+    for (const n of c.notes) {
+      if (pads) playPad(ctx, out, n.t, n.m, app.customPads, { vel: n.v ?? 1, ...(n.o || {}) });
+      else (INSTRUMENTS[c.inst] || INSTRUMENTS.piano).on(ctx, out, n.t, n.m, n.v ?? 0.8).stop(n.t + n.d);
+    }
+    return ctx.startRendering();
+  }
+  async function rerender(c) {
+    const buf = await renderNotes(c);
+    const id = newId('n');
+    bufs.set(id, buf);
+    saveBuf(id);
+    c.bufId = id;
+    render();
+    save();
+  }
+  async function ensureNotes() {
+    const todo = project.tracks.flatMap((t) => t.clips).filter((c) => c.notes && !bufs.has(c.bufId));
+    for (const c of todo) {
+      const buf = await renderNotes(c);
+      bufs.set(c.bufId, buf);
+    }
+    if (todo.length) render();
+  }
+  // a new clip from notes (Keys recording, "Record what I play", "New melody")
+  async function addNotes({ notes, inst, at, name, kind = 'keys', open = false, bars = 1 }) {
+    const bar = barSec();
+    const end = Math.max(bar * bars, ...notes.map((n) => n.t + n.d));
+    const clipDraft = { notes, inst, dur: Math.ceil((end + 0.05) / bar) * bar };
+    const buf = await renderNotes(clipDraft);
+    const { clip } = addBuffer(buf, { name, kind, at });
+    Object.assign(clip, { notes, inst, dur: clipDraft.dur });
+    render();
+    save();
+    if (open) openRoll(clip);
+    return clip;
   }
   function clearRange(t, a, b) {
     const out = [];
@@ -324,16 +370,17 @@ export function songView(app) {
   let mon = null;
   app.song = {
     addBuffer,
+    addNotes,
     // ---- for online saving (cloud.js)
     meta: () => project,
-    bufIds: () => [...new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.bufId)))].filter((id) => bufs.has(id)),
+    bufIds: () => [...new Set(project.tracks.flatMap((t) => t.clips.filter((c) => !c.notes).map((c) => c.bufId)))].filter((id) => bufs.has(id)),
     getBuffer: (id) => bufs.get(id),
     exportData: () => { const copy = JSON.parse(JSON.stringify(project)); delete copy.cloudAudio; delete copy.cloudId; return copy; },
     persistLocal,
     openProject(p, map) {
       stopPlayback(false);
       for (const [id, b] of map) { bufs.set(id, b); saveBuf(id); }
-      for (const t of p.tracks || []) t.clips = (t.clips || []).filter((c) => bufs.has(c.bufId));
+      for (const t of p.tracks || []) t.clips = (t.clips || []).filter((c) => bufs.has(c.bufId) || c.notes);
       project = { tracks: [], ...p };
       sel = { track: null, clip: null };
       pos = 0;
@@ -343,6 +390,7 @@ export function songView(app) {
       clearTimeout(saveTimer);
       persistLocal();
       prepareAll();
+      ensureNotes();
       app.song.onOpen?.();
     },
     position: () => (live ? now() : pos),
@@ -422,6 +470,7 @@ export function songView(app) {
     if (!target) return toast('Put the playhead (tap the timeline) on a clip, then press Split.');
     remember();
     const { t, c } = target;
+    if (c.notes) { saveBuf(c.bufId); delete c.notes; delete c.inst; }
     const left = { ...c, dur: at - c.start, fo: 0 };
     const right = { ...c, id: newId('c'), start: at, offset: c.offset + (at - c.start), dur: c.start + c.dur - at, fi: 0 };
     t.clips.splice(t.clips.indexOf(c), 1, left, right);
@@ -449,6 +498,7 @@ export function songView(app) {
     save();
   }
   function undo() {
+    roll?.close();
     if (!undoStack.length) return;
     redoStack.push(JSON.stringify(project));
     project = JSON.parse(undoStack.pop());
@@ -456,6 +506,7 @@ export function songView(app) {
     save();
   }
   function redo() {
+    roll?.close();
     if (!redoStack.length) return;
     undoStack.push(JSON.stringify(project));
     project = JSON.parse(redoStack.pop());
@@ -587,6 +638,31 @@ export function songView(app) {
     sepBox.hidden = false;
   }
 
+  // ---- piano roll (opens under the timeline)
+  const rollBox = h('div', { class: 'ms-rollbox' });
+  let roll = null;
+  function openRoll(c) {
+    roll?.close();
+    let pending = 0;
+    roll = pianoRoll(app, {
+      clip: c,
+      onChange: (before) => {
+        if (before) { remember(); return; }
+        clearTimeout(pending);
+        pending = setTimeout(() => rerender(c), 250);
+      },
+      onPlay: () => { pos = c.start; play(c.start); },
+      onClose: () => { roll = null; render(); },
+    });
+    rollBox.replaceChildren(roll.el);
+    requestAnimationFrame(() => rollBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  }
+  async function newNotesClip(kind) {
+    const at = Math.round(Math.max(0, pos) / barSec()) * barSec();
+    if (kind === 'pads') await addNotes({ notes: [], inst: 'pads', at, name: 'Drums', kind: 'beat', bars: 2, open: true });
+    else await addNotes({ notes: [], inst: app.view('keys').api.inst?.() || 'sf_grand', at, name: 'Melody', kind: 'keys', bars: 4, open: true });
+    toast('Click in the grid to add notes. Press Play to hear them.');
+  }
   const clipBar = h('div', { class: 'ms-clipbar' });
   const insp = h('div', { class: 'ms-insp' });
   const exportNote = h('span', { class: 'muted small', role: 'status' });
@@ -631,6 +707,23 @@ export function songView(app) {
   }
 
   function drawClip(canvas, c, color) {
+    if (c.notes) {
+      const w = Math.min(8000, Math.max(1, Math.round(c.dur * pps)));
+      const hh = 44;
+      canvas.width = w;
+      canvas.height = hh;
+      const g = canvas.getContext('2d');
+      g.fillStyle = color;
+      const ms = c.notes.map((n) => n.m);
+      const lo = Math.min(...ms, 60);
+      const hi = Math.max(...ms, lo + 6);
+      for (const n of c.notes) {
+        const x = ((n.t - c.offset) / c.dur) * w;
+        const y = 4 + (1 - (n.m - lo) / (hi - lo || 1)) * (hh - 10);
+        g.fillRect(x, y, Math.max(2, (n.d / c.dur) * w - 1), 3);
+      }
+      return;
+    }
     const buf = bufs.get(c.bufId);
     if (!buf) return;
     if (!peakCache.has(c.bufId)) peakCache.set(c.bufId, peaksOf(buf));
@@ -799,16 +892,17 @@ export function songView(app) {
     };
     const nameIn = h('input', { class: 'ms-inline', value: c.name || '', 'aria-label': 'Clip name', maxlength: '40' });
     nameIn.addEventListener('change', () => { c.name = nameIn.value.trim(); save(); render(); });
-    clipBar.replaceChildren(
+    clipBar.replaceChildren(...[
       h('span', { class: 'ms-clipinfo' }, nameIn, ` ${fmtTime(c.start)} – ${fmtTime(c.start + c.dur)} (${c.dur.toFixed(1)} s)`),
       tbtn(L('scissors', 'Split'), 'Split at the playhead (S)', splitClip),
       tbtn(L('trash', 'Delete'), 'Delete this clip (Delete key)', deleteClip, 'btn small danger'),
       tbtn(L('copy', 'Duplicate'), 'Copy it right after itself (great for loops)', duplicateClip),
       fade('fi', 'Fade in'), fade('fo', 'Fade out'),
-      tbtn(L('layers', 'Separate / remove vocals'), 'Keep only the vocals, drums, bass or music of this clip', () => openSeparate(t, c), 'btn small primary'),
-      t.kind !== 'voice' ? tbtn(L('search', 'Find key & tempo'), 'Listen to this clip and suggest the song key and BPM', () => suggestKeyTempo(bufs.get(c.bufId))) : null,
+      c.notes ? tbtn(L('piano', 'Edit notes'), 'Open the piano roll to move, stretch, add or delete notes', () => openRoll(c), 'btn small primary') : null,
+      c.notes ? null : tbtn(L('layers', 'Separate / remove vocals'), 'Keep only the vocals, drums, bass or music of this clip', () => openSeparate(t, c), 'btn small primary'),
+      t.kind !== 'voice' && !c.notes ? tbtn(L('search', 'Find key & tempo'), 'Listen to this clip and suggest the song key and BPM', () => suggestKeyTempo(bufs.get(c.bufId))) : null,
       tbtn(L('x'), 'Deselect', () => { sel.clip = null; render(); }),
-    );
+    ].filter(Boolean));
   }
 
   function renderInspector() {
@@ -978,25 +1072,14 @@ export function songView(app) {
     for (const on of p.open.values()) p.events.push({ type: 'note', ...on, t0: on.t, t1: ctxNow });
     if (!p.events.length) { drawPlayhead(); return toast('Nothing was played — tap the pads or keys while it records.'); }
     const first = Math.min(...p.events.map((e) => e.t0));
-    const last = Math.max(...p.events.map((e) => e.t1 || e.t0 + 2));
-    const ctx = offline(last - first + 3);
-    const out = makeOut(ctx);
-    for (const e of p.events) {
-      const at = e.t0 - first + 0.02;
-      if (e.type === 'pad') playPad(ctx, out, at, e.i, app.customPads, e.opts);
-      else {
-        const g = ctx.createGain();
-        g.gain.value = e.vol ?? 0.9;
-        g.connect(out);
-        const inst = INSTRUMENTS[e.inst] || INSTRUMENTS.piano;
-        for (const m of e.notes) inst.on(ctx, g, at, m, e.vel).stop(e.t1 - first + 0.02);
-      }
-    }
-    const buf = await ctx.startRendering();
-    const onlyPads = p.events.every((e) => e.type === 'pad');
     const songAt = Math.max(0, p.pos0 + (first - p.t0) - 0.02);
-    addBuffer(buf, { name: onlyPads ? 'Pads' : INSTRUMENTS[p.events.find((e) => e.type === 'note').inst]?.name || 'Keys', kind: onlyPads ? 'beat' : 'keys', at: songAt });
-    toast('Added to your song as a new track. Press Play to hear it.');
+    // pads and keys each become an editable clip (fix any note later in the piano roll)
+    const padNotes = p.events.filter((e) => e.type === 'pad').map((e) => ({ m: e.i, t: e.t0 - first, d: 0.2, v: e.opts?.vel ?? 1, o: { note: e.opts?.note, chord: e.opts?.chord } }));
+    const keyEvents = p.events.filter((e) => e.type === 'note');
+    const keyNotes = keyEvents.flatMap((e) => e.notes.map((m) => ({ m, t: e.t0 - first, d: Math.max(0.05, e.t1 - e.t0), v: e.vel ?? 0.8 })));
+    if (padNotes.length) await addNotes({ notes: padNotes, inst: 'pads', at: songAt, name: 'Pads', kind: 'beat' });
+    if (keyNotes.length) await addNotes({ notes: keyNotes, inst: keyEvents[0].inst, at: songAt, name: INSTRUMENTS[keyEvents[0].inst]?.name || 'Keys', kind: 'keys' });
+    toast('Added to your song. Tap the clip → “Edit notes” to fix any note.');
   }
   perfBtn.addEventListener('click', () => (perf ? stopPerf() : startPerf()));
 
@@ -1053,9 +1136,12 @@ export function songView(app) {
   app.lp.listeners.add(showMidi);
   showMidi();
   addBar.prepend(dockBtn, midiBtn);
+  addBar.append(
+    tbtn(L('piano', 'New melody (draw notes)'), 'An empty melody clip you fill with the mouse in the piano roll', () => newNotesClip('keys')),
+    tbtn(L('grid', 'New drum part (draw hits)'), 'An empty drum clip you fill in the drum editor', () => newNotesClip('pads')));
 
   const el = h('div', { class: 'ms-song' },
-    h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, clipBar, sepBox, insp),
+    h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),
     h('p', { class: 'hint' }, 'Shortcuts: Space play · R record · S split · Delete remove clip · ← → move a beat (Shift: a bar) · Ctrl+Z undo · Ctrl + scroll / pinch to zoom. While Pads & keys is open, your computer keys play the instrument instead.'),

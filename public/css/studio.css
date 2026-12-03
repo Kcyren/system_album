@@ -752,3 +752,16 @@ table.simple td:last-child { text-align: right; }
   .ms-cloud-actions .btn { flex: 1 1 auto; justify-content: center; }
   .ms-songtitle { font-size: 16px; }
 }
+
+/* ---------- Piano roll / drum editor ---------- */
+.ms-rollbox:empty { display: none; }
+.pr { margin-top: 12px; padding: 12px; border-radius: 12px; background: #0b1020; border: 1px solid #445caa; display: grid; gap: 10px; }
+.pr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pr-head b { font: 700 15px 'Space Grotesk', sans-serif; }
+.pr-head .btn:first-of-type { margin-left: auto; }
+.pr-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.pr-tools label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #c3cde0; }
+.pr-tools select { max-width: 220px; }
+.pr-scroll { overflow: auto; max-height: 360px; border-radius: 8px; border: 1px solid #1f2843; background: #070a16; overscroll-behavior: contain; }
+.pr-canvas { display: block; touch-action: none; cursor: crosshair; }
+@media (max-width: 650px) { .pr-scroll { max-height: 300px; } .pr-head .btn:first-of-type { margin-left: 0; } }

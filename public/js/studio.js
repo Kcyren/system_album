@@ -1237,7 +1237,7 @@ function trackEditor(track) {
           tbtn(L(sel.deleted ? 'reset' : 'trash', sel.deleted ? 'Restore' : 'Delete'), sel.deleted ? 'Restore this piece' : 'Delete this piece', () => toggleDelete(), { class: `btn small${sel.deleted ? '' : ' danger'}` }),
           sel.deleted ? null : tbtn('Keep only this', 'Trim everything outside this piece', () => keepOnly(sel)),
           tbtn(L('x'), 'Deselect', () => { st.selT = null; refresh(); }),
-        ] : []));
+        ].filter(Boolean) : []));
         pieceBar.hidden = !sel;
         cutList.replaceChildren(...st.cuts.map((c) => h('li', {},
           `Deleted ${fmt(c[0])} – ${fmt(c[1])}`,
@@ -1454,7 +1454,7 @@ function trackEditor(track) {
         if (used) e.preventDefault();
       });
 
-      panel.append(
+      panel.append(...[
         h('div', { class: 'trim-head' }, h('b', {}, L('scissors', 'Trim & cut')), info),
         isVideo ? media : null,
         h('div', { class: 'trim-bar' },
@@ -1504,7 +1504,7 @@ function trackEditor(track) {
           h('button', { class: 'btn small', type: 'button', onclick: () => { closed = true; media.pause(); S.leave = null; intro(); } }, 'Done')),
         h('p', { class: 'hint' }, 'Nothing is deleted from your file — edits are saved when you press Publish / Save changes.'),
         isVideo ? null : media,
-      );
+      ].filter(Boolean));
       wrap.replaceChildren(panel);
       new ResizeObserver(() => { syncZoomRange(); draw(); }).observe(canvas);
       refresh();

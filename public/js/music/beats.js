@@ -263,7 +263,7 @@ export function beatsView(app) {
     });
     const recBtn = h('button', { class: 'btn small', type: 'button' }, L('mic', 'Record 2 s from mic'));
     recBtn.addEventListener('click', () => recordPad(i, recBtn));
-    padEdit.replaceChildren(
+    padEdit.replaceChildren(...[
       h('b', {}, `Pad ${PAD_KEYS[i % 16].toUpperCase()}: ${PADS[i].name}${app.customPads.has(i) ? ' (your sound)' : ''}`),
       h('button', { class: 'btn small primary', type: 'button', onclick: () => file.click() }, L('folder', 'Load a sound file')),
       recBtn,
@@ -271,7 +271,7 @@ export function beatsView(app) {
       h('button', { class: 'btn small', type: 'button', onclick: () => hitPad(i) }, L('play', 'Test')),
       h('span', { class: 'hint' }, 'Short sounds work best: a shout, an ad-lib (“yeah!”, “skrrt”), a clap, a sample from a song.'),
       file,
-    );
+    ].filter(Boolean));
   }
 
   // ---- sequencer grid
@@ -298,7 +298,7 @@ export function beatsView(app) {
       return h('div', { class: 'ms-seq-row' }, h('div', { class: 'ms-seq-head' }, mute, pick, remove), h('div', { class: 'ms-seq-cells' }, ...cells));
     }), pat.rows.length < 16
       ? h('button', { type: 'button', class: 'btn small ms-addrow', onclick: () => { pat.rows.push({ pad: 1, steps: Array(total()).fill(0), mute: false }); savePat(); drawGrid(); } }, L('plus', 'Add a sound row'))
-      : null);
+      : '');
   }
   // one dropdown of every sound, grouped by type
   function soundPicker(label) {

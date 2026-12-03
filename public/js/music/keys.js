@@ -148,18 +148,12 @@ export function keysView(app) {
     recBtn.classList.remove('recording');
     if (!r.events.length) return toast('No notes were played.');
     const first = Math.min(...r.events.map((e) => e.t0));
-    const last = Math.max(...r.events.map((e) => e.t1));
-    const ctx = offline(last - first + 2.5);
-    const o = makeOut(ctx);
-    const g = ctx.createGain();
-    g.gain.value = st.vol;
-    g.connect(o);
     const inst = INSTRUMENTS[st.inst] || INSTRUMENTS.piano;
-    for (const e of r.events) inst.on(ctx, g, e.t0 - first + 0.02, e.m, e.v ?? 0.8).stop(e.t1 - first + 0.02);
-    const buf = await ctx.startRendering();
     const songT = r.live ? r.live.pos0 + (first - r.live.t0) - 0.02 : app.song.position();
-    app.song.addBuffer(buf, { name: inst.name, kind: 'keys', at: Math.max(0, songT) });
-    toast('Added to your song.');
+    // saved as notes, so any wrong note can be fixed later in the piano roll
+    const notes = r.events.map((e) => ({ m: e.m, t: e.t0 - first, d: Math.max(0.05, e.t1 - e.t0), v: e.v ?? 0.8 }));
+    await app.song.addNotes({ notes, inst: st.inst, at: Math.max(0, songT), name: inst.name, kind: 'keys' });
+    toast('Added to your song. Tap the clip → “Edit notes” to fix any note.');
   }
   recBtn.addEventListener('click', toggleRec);
 
@@ -241,6 +235,6 @@ export function keysView(app) {
     },
     hide() { for (const id of [...held.keys()]) noteOff(id); if (recording) finishRec(); },
     show() { el.replaceChildren(keysPanel, chordsPanel); prepareInst(); }, // parts may have been lent to the Song's dock
-    api: { parts: { keysPanel, chordsPanel }, prepare: prepareInst, noteOn, noteOff, setVolume: (v) => { st.vol = v; persist(); out(); }, setSustain: (on) => { st.sustain = on; } },
+    api: { inst: () => st.inst, parts: { keysPanel, chordsPanel }, prepare: prepareInst, noteOn, noteOff, setVolume: (v) => { st.vol = v; persist(); out(); }, setSustain: (on) => { st.sustain = on; } },
   };
 }

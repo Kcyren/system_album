@@ -28,8 +28,12 @@ export function beatsView(app) {
   const { h, toast } = app;
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('sa_beat') || 'null'); } catch { saved = null; }
-  const fromPreset = (id) => ({ preset: id, swing: PRESETS[id].swing, chords: PRESETS[id].chords, rows: ROW_PADS.map((pad, i) => ({ pad, steps: P(PRESETS[id].rows[i]), mute: false })), drumVol: 0.9, chordVol: 0.6, chordSound: 'pad' });
+  const fromPreset = (id) => ({ bars: 1, preset: id, swing: PRESETS[id].swing, chords: PRESETS[id].chords, rows: ROW_PADS.map((pad, i) => ({ pad, steps: P(PRESETS[id].rows[i]), mute: false })), drumVol: 0.9, chordVol: 0.6, chordSound: 'pad' });
   let pat = saved?.rows?.length === 8 ? saved : fromPreset('boombap');
+  pat.bars = pat.bars || 1;
+  const total = () => STEPS * pat.bars;
+  let page = 0; // which bar the grid shows
+  let follow = true;
   const savePat = () => { try { localStorage.setItem('sa_beat', JSON.stringify(pat)); } catch { /* ignore */ } };
 
   // your own sounds on pads (kept in this browser)
@@ -56,14 +60,14 @@ export function beatsView(app) {
 
   // ---- one step of the beat (used live and for rendering)
   function playStep(ctx, drums, chords, t, abs) {
-    const local = abs % STEPS;
+    const local = abs % total();
     const bar = Math.floor(abs / STEPS);
     for (const row of pat.rows) {
       const v = row.steps[local];
       if (!v || row.mute) continue;
       playPad(ctx, drums, t, row.pad, app.customPads, { vel: v, note: bassNote(bar), chord: chordAt(bar) || undefined, len: 60 / app.settings.bpm });
     }
-    if (local === 0) {
+    if (local % STEPS === 0) {
       const ch = chordAt(bar);
       if (ch) {
         const inst = INSTRUMENTS[pat.chordSound] || INSTRUMENTS.pad;
@@ -117,9 +121,12 @@ export function beatsView(app) {
       while (seq.queue.length > 1 && seq.queue[1].t <= nowT) seq.queue.shift();
       const cur = seq.queue[0];
       if (cur && cur.t <= nowT) {
+        const at = cur.abs % total();
+        const curPage = Math.floor(at / STEPS);
+        if (follow && curPage !== page && pat.bars > 1) { page = curPage; drawGrid(); }
         grid.querySelectorAll('.on-step').forEach((e) => e.classList.remove('on-step'));
-        grid.querySelectorAll(`[data-step="${cur.abs % STEPS}"]`).forEach((e) => e.classList.add('on-step'));
-        barOut.textContent = `Bar ${(Math.floor(cur.abs / STEPS) % 4) + 1} of 4`;
+        if (curPage === page) grid.querySelectorAll(`[data-step="${at % STEPS}"]`).forEach((e) => e.classList.add('on-step'));
+        barOut.textContent = `Playing bar ${curPage + 1} of ${pat.bars}`;
       }
       raf = requestAnimationFrame(draw);
     };
@@ -143,12 +150,12 @@ export function beatsView(app) {
 
   // ---- pads
   let bank = 0; // 0 = bank A (drums), 16 = bank B (FX & musical hits)
-  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums']].map(([label, base, title]) => h('button', {
+  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums'], ['C', 32, 'Bank C — more kicks, snares, hats & percussion']].map(([label, base, title]) => h('button', {
     type: 'button', class: `ms-bank${base === 0 ? ' on' : ''}`, title,
     onclick: () => {
       bank = base;
-      bankBtns.forEach((b) => b.classList.toggle('on', b === bankBtns[base ? 1 : 0]));
-      if (base) { loadInstrument('grand').catch(() => {}); loadInstrument('brass').catch(() => {}); }
+      bankBtns.forEach((b, n) => b.classList.toggle('on', n === base / 16));
+      if (base === 16) { loadInstrument('grand').catch(() => {}); loadInstrument('brass').catch(() => {}); }
       if (editing !== null) editing = bank;
       drawPads();
       drawPadEdit();
@@ -175,7 +182,7 @@ export function beatsView(app) {
       // put the hit on the nearest step (perfect timing)
       const tNow = ctx.currentTime;
       const near = seq.queue.reduce((best, q) => (Math.abs(q.t - tNow) < Math.abs(best.t - tNow) ? q : best), seq.queue[0]);
-      if (near) { row.steps[near.abs % STEPS] = 1; savePat(); drawGrid(); }
+      if (near) { row.steps[near.abs % total()] = 1; savePat(); drawGrid(); }
     }
   }
   function drawPads() {
@@ -270,34 +277,83 @@ export function beatsView(app) {
   // ---- sequencer grid
   const grid = h('div', { class: 'ms-seq' });
   function drawGrid() {
+    for (const row of pat.rows) while (row.steps.length < total()) row.steps.push(0);
+    page = Math.min(page, pat.bars - 1);
+    drawBars();
     grid.replaceChildren(...pat.rows.map((row, r) => {
-      const pick = h('select', { 'aria-label': `Row ${r + 1} sound` }, ...PADS.map((p, i) => h('option', { value: String(i) }, p.name)));
+      const pick = soundPicker(`Row ${r + 1} sound`);
       pick.value = String(row.pad);
-      pick.addEventListener('change', () => { row.pad = Number(pick.value); savePat(); hitPad(row.pad); });
+      pick.addEventListener('change', () => { row.pad = Number(pick.value); savePat(); drawGrid(); hitPad(row.pad); });
       const mute = h('button', { type: 'button', class: `ms-tbtn${row.mute ? ' on' : ''}`, title: 'Mute this row', onclick: () => { row.mute = !row.mute; savePat(); drawGrid(); } }, 'M');
-      const cells = row.steps.map((v, s) => h('button', {
-        type: 'button', class: `ms-cell${v >= 1 ? ' full' : v > 0 ? ' soft' : ''}${s % 4 === 0 ? ' beat' : ''}`, 'data-step': String(s),
-        style: `--c:${PADS[row.pad].color}`, 'aria-label': `${PADS[row.pad].name} step ${s + 1}${v ? ' on' : ''}`,
-        onclick: () => { row.steps[s] = v === 0 ? 1 : v === 1 ? 0.55 : 0; savePat(); drawGrid(); if (row.steps[s]) hitPad(row.pad); },
-      }));
+      const remove = h('button', { type: 'button', class: 'ms-tbtn', title: 'Remove this row', 'aria-label': 'Remove this row', onclick: () => { if (pat.rows.length > 1) { pat.rows.splice(r, 1); savePat(); drawGrid(); } } }, ic('x'));
+      const cells = row.steps.slice(page * STEPS, page * STEPS + STEPS).map((v, s0) => {
+        const s = page * STEPS + s0;
+        return h('button', {
+          type: 'button', class: `ms-cell${v >= 1 ? ' full' : v > 0 ? ' soft' : ''}${s0 % 4 === 0 ? ' beat' : ''}`, 'data-step': String(s0),
+          style: `--c:${PADS[row.pad].color}`, 'aria-label': `${PADS[row.pad].name} bar ${page + 1} step ${s0 + 1}${v ? ' on' : ''}`,
+          onclick: () => { row.steps[s] = v === 0 ? 1 : v === 1 ? 0.55 : 0; savePat(); drawGrid(); if (row.steps[s]) hitPad(row.pad); },
+        });
+      });
       app.lp?.refresh();
-      return h('div', { class: 'ms-seq-row' }, h('div', { class: 'ms-seq-head' }, mute, pick), h('div', { class: 'ms-seq-cells' }, ...cells));
-    }));
+      return h('div', { class: 'ms-seq-row' }, h('div', { class: 'ms-seq-head' }, mute, pick, remove), h('div', { class: 'ms-seq-cells' }, ...cells));
+    }), pat.rows.length < 16
+      ? h('button', { type: 'button', class: 'btn small ms-addrow', onclick: () => { pat.rows.push({ pad: 1, steps: Array(total()).fill(0), mute: false }); savePat(); drawGrid(); } }, L('plus', 'Add a sound row'))
+      : null);
+  }
+  // one dropdown of every sound, grouped by type
+  function soundPicker(label) {
+    const groups = {};
+    PADS.forEach((p, i) => (groups[p.cat || 'Other'] ||= []).push([i, app.customPads.has(i) ? `${p.name} (your sound)` : p.name]));
+    return h('select', { 'aria-label': label }, ...Object.entries(groups).map(([g, list]) => h('optgroup', { label: g }, ...list.map(([i, n]) => h('option', { value: String(i) }, n)))));
+  }
+  // pattern length: 1–8 bars, one page per bar
+  const barsEl = h('div', { class: 'ms-barpages' });
+  function addBar() {
+    const n = total();
+    for (const row of pat.rows) {
+      const copy = row.steps.slice(page * STEPS, page * STEPS + STEPS); // starts as a copy, so you only change a little
+      row.steps = [...row.steps.slice(0, n), ...copy];
+    }
+    pat.bars += 1;
+    page = pat.bars - 1;
+    savePat();
+    drawGrid();
+  }
+  function removeBar() {
+    for (const row of pat.rows) row.steps.splice(page * STEPS, STEPS);
+    pat.bars -= 1;
+    savePat();
+    drawGrid();
+  }
+  function drawBars() {
+    const followBox = h('input', { type: 'checkbox' });
+    followBox.checked = follow;
+    followBox.addEventListener('change', () => { follow = followBox.checked; });
+    barsEl.replaceChildren(
+      h('span', { class: 'muted small' }, `Pattern: ${pat.bars} bar${pat.bars > 1 ? 's' : ''}`),
+      h('span', { class: 'ms-banks' }, ...Array.from({ length: pat.bars }, (_, b) => h('button', {
+        type: 'button', class: `ms-bank${b === page ? ' on' : ''}`, title: `Edit bar ${b + 1}`,
+        onclick: () => { page = b; follow = false; drawGrid(); },
+      }, `Bar ${b + 1}`))),
+      pat.bars < 8 ? h('button', { type: 'button', class: 'btn small', title: 'Make the pattern longer — the new bar starts as a copy of this one', onclick: addBar }, L('plus', 'Add bar')) : null,
+      pat.bars > 1 ? h('button', { type: 'button', class: 'btn small', title: 'Remove the bar you are looking at', onclick: removeBar }, L('minus', 'Remove bar')) : null,
+      pat.bars > 1 ? h('label', { class: 'check' }, followBox, 'Follow while playing') : null);
   }
 
   function surprise() {
     const rnd = (p) => Math.random() < p;
     const rows = pat.rows;
-    const steps = (fn) => Array.from({ length: STEPS }, (_, s) => fn(s));
-    rows[0].steps = steps((s) => (s === 0 ? 1 : s % 2 === 0 && rnd(0.25) ? 1 : 0));
-    rows[1].steps = steps((s) => (s === 4 || s === 12 ? 1 : rnd(0.05) ? 0.55 : 0));
-    rows[2].steps = steps((s) => (s === 12 || (s === 4 && rnd(0.5)) ? 1 : 0));
+    // same idea in every bar, with a little fill in the last bar
+    const steps = (fn) => Array.from({ length: total() }, (_, s) => fn(s % STEPS, s >= total() - STEPS && pat.bars > 1));
+    if (rows[0]) rows[0].steps = steps((s) => (s === 0 ? 1 : s % 2 === 0 && rnd(0.25) ? 1 : 0));
+    if (rows[1]) rows[1].steps = steps((s) => (s === 4 || s === 12 ? 1 : rnd(0.05) ? 0.55 : 0));
+    if (rows[2]) rows[2].steps = steps((s) => (s === 12 || (s === 4 && rnd(0.5)) ? 1 : 0));
     const roll = rnd(0.5);
-    rows[3].steps = steps((s) => (s % 2 === 0 ? 1 : roll && s > 8 && rnd(0.5) ? 0.55 : 0));
-    rows[4].steps = steps((s) => (s === 14 && rnd(0.6) ? 1 : 0));
-    rows[5].steps = rows[0].steps.map((v) => (v && rnd(0.8) ? 1 : 0));
-    rows[6].steps = steps((s) => (s % 4 === 3 && rnd(0.3) ? 0.55 : 0));
-    rows[7].steps = steps(() => (rnd(0.35) ? 0.55 : 0));
+    if (rows[3]) rows[3].steps = steps((s, last) => (s % 2 === 0 ? 1 : (roll || last) && s > 8 && rnd(0.5) ? 0.55 : 0));
+    if (rows[4]) rows[4].steps = steps((s) => (s === 14 && rnd(0.6) ? 1 : 0));
+    if (rows[5]) rows[5].steps = (rows[0]?.steps || []).map((v) => (v && rnd(0.8) ? 1 : 0));
+    if (rows[6]) rows[6].steps = steps((s) => (s % 4 === 3 && rnd(0.3) ? 0.55 : 0));
+    if (rows[7]) rows[7].steps = steps(() => (rnd(0.35) ? 0.55 : 0));
     const progs = Object.keys(PROGRESSIONS).filter((k) => k !== 'off');
     pat.chords = progs[Math.floor(Math.random() * progs.length)];
     chordSel.value = pat.chords;
@@ -384,16 +440,17 @@ export function beatsView(app) {
   const seqPanel = h('div', { class: 'panel' },
       h('div', { class: 'ms-transport' }, playBtn, presetSel,
         h('button', { class: 'btn small', type: 'button', onclick: surprise, title: 'Make a random variation' }, L('dice', 'Surprise me')),
-        h('button', { class: 'btn small', type: 'button', onclick: () => { pat.rows.forEach((r) => { r.steps = Array(STEPS).fill(0); }); savePat(); drawGrid(); } }, 'Clear'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => { pat.rows.forEach((r) => { r.steps = Array(total()).fill(0); }); savePat(); drawGrid(); } }, 'Clear'),
         barOut),
-      h('p', { class: 'hint' }, 'Each row is one sound, each square a 16th of a bar (4 squares = 1 beat). Tap a square to add a hit, tap again for a softer hit, again to remove.'),
+      h('p', { class: 'hint' }, 'Each row is one sound, each square a 16th of a bar (4 squares = 1 beat). Tap a square to add a hit, tap again for a softer hit, again to remove. Need it longer? “Add bar” (up to 8 bars, each one different), and “Song length” repeats it up to 64 bars (about 3 minutes). In Song you can also Duplicate or drag the beat as often as you like.'),
+      barsEl,
       grid,
       h('div', { class: 'ms-beat-opts' },
         h('label', {}, L('piano', 'Chords'), chordSel, chordSound),
         h('label', { class: 'ms-slider' }, 'Swing', swing),
         vol('drumVol', 'Drums'), vol('chordVol', 'Chords')),
       h('div', { class: 'ms-export' },
-        h('label', {}, 'Length ', barsSel),
+        h('label', { title: 'Your pattern (1–8 bars) repeats until it fills this length' }, 'Song length ', barsSel),
         h('button', {
           class: 'btn primary', type: 'button',
           onclick: async (e) => {

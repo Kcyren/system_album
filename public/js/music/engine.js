@@ -1188,3 +1188,82 @@ PADS.push(
   { name: 'Tom roll', color: '#ff8fb8', play: tomRoll, bank: 'B' },
   { name: 'Glitch', color: '#7ee0a1', play: glitch, bank: 'B' },
 );
+
+// ------------------------------------------------ pad bank C: more kit sounds & percussion
+function kickBoom(ctx, out, t, o = {}) {
+  const s = osc(ctx, 'sine', 120, t, 1.2);
+  s.frequency.exponentialRampToValueAtTime(38, t + 0.25);
+  chain(s, shaper(ctx, 1.8), env(ctx, t, o.vel ?? 1, 1.1), out);
+}
+function kickPunch(ctx, out, t, o = {}) {
+  const s = osc(ctx, 'sine', 220, t, 0.3);
+  s.frequency.exponentialRampToValueAtTime(55, t + 0.05);
+  chain(s, env(ctx, t, o.vel ?? 1, 0.22), out);
+  chain(noise(ctx, t, 0.02), filt(ctx, 'bandpass', 4000, 1), env(ctx, t, 0.4 * (o.vel ?? 1), 0.008), out);
+}
+function kickLofi(ctx, out, t, o = {}) {
+  const s = osc(ctx, 'sine', 140, t, 0.4);
+  s.frequency.exponentialRampToValueAtTime(48, t + 0.1);
+  chain(s, filt(ctx, 'lowpass', 900), shaper(ctx, 3), env(ctx, t, 0.8 * (o.vel ?? 1), 0.3), out);
+}
+function snareTrap(ctx, out, t, o = {}) {
+  chain(noise(ctx, t, 0.15), filt(ctx, 'highpass', 2500), env(ctx, t, 0.6 * (o.vel ?? 1), 0.11), out);
+  chain(osc(ctx, 'triangle', 330, t, 0.08), env(ctx, t, 0.3 * (o.vel ?? 1), 0.05), out);
+}
+function snareLofi(ctx, out, t, o = {}) {
+  chain(noise(ctx, t, 0.3), filt(ctx, 'bandpass', 1500, 0.6), filt(ctx, 'lowpass', 4000), env(ctx, t, 0.55 * (o.vel ?? 1), 0.22), out);
+}
+function rimshot(ctx, out, t, o = {}) { rim(ctx, out, t, o); snare(ctx, out, t, { vel: (o.vel ?? 1) * 0.35 }); }
+function tambourine(ctx, out, t, o = {}) {
+  for (let i = 0; i < 3; i += 1) chain(noise(ctx, t + i * 0.012, 0.15), filt(ctx, 'bandpass', 8000, 2), env(ctx, t + i * 0.012, 0.25 * (o.vel ?? 1), 0.12), out);
+}
+function conga(f) {
+  return (ctx, out, t, o = {}) => {
+    const s = osc(ctx, 'sine', f * 1.4, t, 0.4);
+    s.frequency.exponentialRampToValueAtTime(f, t + 0.03);
+    chain(s, env(ctx, t, 0.6 * (o.vel ?? 1), 0.3), out);
+  };
+}
+function woodblock(ctx, out, t, o = {}) { chain(osc(ctx, 'sine', 1150, t, 0.1), filt(ctx, 'bandpass', 1150, 8), env(ctx, t, 0.9 * (o.vel ?? 1), 0.06), out); }
+function triangleBell(ctx, out, t, o = {}) {
+  for (const f of [4200, 6300, 8100]) chain(osc(ctx, 'sine', f, t, 1.5), env(ctx, t, 0.07 * (o.vel ?? 1), 1.4), out);
+}
+function clave(ctx, out, t, o = {}) { chain(osc(ctx, 'sine', 2500, t, 0.06), env(ctx, t, 0.6 * (o.vel ?? 1), 0.04), out); }
+function hatTight(ctx, out, t, o = {}) { chain(noise(ctx, t, 0.03), filt(ctx, 'highpass', 9500), env(ctx, t, 0.35 * (o.vel ?? 1), 0.02), out); }
+function hatPedal(ctx, out, t, o = {}) { chain(noise(ctx, t, 0.1), filt(ctx, 'bandpass', 6500, 1.5), env(ctx, t, 0.25 * (o.vel ?? 1), 0.08), out); }
+function percPop(ctx, out, t, o = {}) {
+  const s = osc(ctx, 'sine', 900, t, 0.1);
+  s.frequency.exponentialRampToValueAtTime(400, t + 0.05);
+  chain(s, env(ctx, t, 0.5 * (o.vel ?? 1), 0.07), out);
+}
+PADS.push(
+  { name: 'Kick boom (long)', color: '#ff4f6d', play: kickBoom, bank: 'C' },
+  { name: 'Kick punchy', color: '#ff6b81', play: kickPunch, bank: 'C' },
+  { name: 'Kick lo-fi', color: '#e0707f', play: kickLofi, bank: 'C' },
+  { name: 'Snare trap', color: '#ffb347', play: snareTrap, bank: 'C' },
+  { name: 'Snare lo-fi', color: '#e8a960', play: snareLofi, bank: 'C' },
+  { name: 'Rimshot', color: '#ff8f5a', play: rimshot, bank: 'C' },
+  { name: 'Hat tight', color: '#7ee0a1', play: hatTight, bank: 'C' },
+  { name: 'Hat pedal', color: '#6cc995', play: hatPedal, bank: 'C' },
+  { name: 'Tambourine', color: '#c8f07e', play: tambourine, bank: 'C' },
+  { name: 'Conga high', color: '#e3b07a', play: conga(330), bank: 'C' },
+  { name: 'Conga low', color: '#c9965f', play: conga(220), bank: 'C' },
+  { name: 'Bongo', color: '#f0c48c', play: conga(420), bank: 'C' },
+  { name: 'Woodblock', color: '#d9a066', play: woodblock, bank: 'C' },
+  { name: 'Triangle', color: '#bfe9ff', play: triangleBell, bank: 'C' },
+  { name: 'Clave', color: '#f7d58b', play: clave, bank: 'C' },
+  { name: 'Perc pop', color: '#9be7b4', play: percPop, bank: 'C' },
+);
+
+// Sound categories (used to group every sound list)
+const CATS = {
+  Kicks: ['Kick', 'Kick boom (long)', 'Kick punchy', 'Kick lo-fi'],
+  'Snares & claps': ['Snare', 'Clap', 'Snap', 'Rim', 'Rimshot', 'Snare trap', 'Snare lo-fi', 'Clap stack'],
+  'Hats & cymbals': ['Hi-hat', 'Open hat', 'Hat tight', 'Hat pedal', 'Crash', 'Reverse cymbal', 'Shaker', 'Tambourine'],
+  'Bass & 808': ['808 bass', '808 slide', 'Sub drop'],
+  Percussion: ['Tom low', 'Tom high', 'Cowbell', 'Conga high', 'Conga low', 'Bongo', 'Woodblock', 'Triangle', 'Clave', 'Perc pop'],
+  'Musical hits': ['Chord stab', 'Piano chord', 'Brass stab', 'Guitar strum', 'Bell hit'],
+  'FX & transitions': ['Riser FX', 'Laser', 'Impact', 'Scratch', 'Air horn', 'Sweep down', 'Vinyl crackle', 'Glitch'],
+  'Rolls & fills': ['Snare roll', 'Tom roll'],
+};
+for (const p of PADS) p.cat = Object.keys(CATS).find((c) => CATS[c].includes(p.name)) || 'Other';

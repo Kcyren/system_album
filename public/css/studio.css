@@ -495,3 +495,11 @@ table.simple td:last-child { text-align: right; }
 .ms.big .ms-time { font-size: 18px; }
 .ms.big .ms-tabs button { padding: 12px 20px; font-size: 14px; }
 .ms.big .ms-clip-name { font-size: 12px; }
+
+/* ---------- Longer patterns ---------- */
+.ms-barpages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 12px; padding: 8px 10px; border-radius: 8px; background: #0b1020; border: 1px solid #303c5b; }
+.ms-seq-head { width: 190px; }
+.ms-seq-head .ms-tbtn .mi-wrap { width: 12px; height: 12px; }
+.ms-seq-head .ms-tbtn { display: inline-grid; place-items: center; }
+.ms-addrow { justify-self: start; margin-top: 4px; }
+.ms-seq-row { min-width: 680px; }

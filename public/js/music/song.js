@@ -25,7 +25,7 @@ export function songView(app) {
   const procJobs = new Map();
   const busy = new Map(); // trackId -> progress 0..1
   let project = { tracks: [] };
-  let sel = { track: null, clip: null };
+  let sel = { track: null, clip: null, section: null };
   let pos = 0;
   let pps = 40;
   const undoStack = [];
@@ -165,7 +165,7 @@ export function songView(app) {
   async function addNotes({ notes, inst, at, name, kind = 'keys', open = false, bars = 1 }) {
     const bar = barSec();
     const end = Math.max(bar * bars, ...notes.map((n) => n.t + n.d));
-    const clipDraft = { notes, inst, dur: Math.ceil((end + 0.05) / bar) * bar };
+    const clipDraft = { notes, inst, dur: Math.max(1, Math.ceil(end / bar - 0.001)) * bar };
     const buf = await renderNotes(clipDraft);
     const { clip } = addBuffer(buf, { name, kind, at });
     Object.assign(clip, { notes, inst, dur: clipDraft.dur });
@@ -292,6 +292,8 @@ export function songView(app) {
   function tick() {
     if (!live) return;
     const t = now();
+    const lp = project.loop;
+    if (lp?.on && !rec && lp.b > lp.a + 0.2 && t >= lp.b && live.startedAt < lp.b) { play(lp.a); return; }
     if (!rec && songEnd() > 0 && t > songEnd() + 0.4) {
       const back = live.startedAt;
       stopPlayback(false);
@@ -375,6 +377,10 @@ export function songView(app) {
     bufs.set(bufId, buf);
     saveBuf(bufId);
     const c = { id: newId('c'), bufId, start, offset, dur: buf.duration - offset, name: `Take ${t.clips.length + 1}` };
+    // the parts the new take covers are kept as earlier takes (Swap take brings them back)
+    t.takes = t.takes || [];
+    for (const old of t.clips) if (old.start < c.start + c.dur && old.start + old.dur > c.start) t.takes.push({ ...old, id: newId('k'), takeAt: Date.now() });
+    t.takes = t.takes.slice(-20);
     clearRange(t, c.start, c.start + c.dur); // like punch-in: the new take replaces what was there
     t.clips.push(c);
     sel = { track: t.id, clip: c.id };
@@ -943,8 +949,23 @@ export function songView(app) {
       return h('div', { class: 'ms-row' }, headEl, lane);
     });
     const corner = h('div', { class: 'ms-corner' }, 'Bars');
+    // sections (Intro / Verse / Hook…) + loop region
+    const secLane = h('div', { class: 'ms-seclane', style: `width:${width}px` });
+    for (const s of project.sections || []) {
+      const band = h('button', {
+        type: 'button', class: `ms-section${sel.section === s.id ? ' sel' : ''}`,
+        style: `left:${s.start * pps}px;width:${Math.max(24, (s.end - s.start) * pps)}px;--c:${SECTION_COLORS[s.name] || '#5b86ff'}`,
+        title: `${s.name}: ${fmtTime(s.start)} – ${fmtTime(s.end)}`,
+        onclick: () => { sel.section = sel.section === s.id ? null : s.id; render(); },
+      }, s.name);
+      secLane.append(band);
+    }
+    if (project.loop?.on) secLane.append(h('div', { class: 'ms-loopband', style: `left:${project.loop.a * pps}px;width:${(project.loop.b - project.loop.a) * pps}px` }));
+    const secCorner = h('div', { class: 'ms-corner ms-seccorner' }, h('button', { type: 'button', class: 'ms-addsec', title: 'Add a section (Intro, Verse, Hook…) at the playhead', onclick: () => addSection() }, L('plus', 'Section')));
     const grid = h('div', { class: 'ms-grid', style: `width:${HEAD + width}px;--head:${HEAD}px` },
       h('div', { class: 'ms-row ms-ruler-row' }, corner, ruler),
+      h('div', { class: 'ms-row ms-sec-row' }, secCorner, secLane),
+      project.loop?.on ? h('div', { class: 'ms-loopshade', style: `left:${HEAD + project.loop.a * pps}px;width:${(project.loop.b - project.loop.a) * pps}px` }) : null,
       ...rows,
       rows.length ? null : h('div', { class: 'ms-empty', style: `max-width:${Math.max(240, (tl.clientWidth || 680) - 40)}px` },
         h('p', {}, h('b', {}, 'Start your song'), ' — import a downloaded instrumental, make a beat, or just press Record.'),
@@ -959,7 +980,137 @@ export function songView(app) {
     drawPlayhead();
     renderHeads();
     renderClipBar();
+    renderSectionBar();
     renderInspector();
+    showLoop();
+  }
+
+  // ---------------------------------------------------- arrangement
+  const SECTION_NAMES = ['Intro', 'Verse', 'Pre-hook', 'Hook', 'Bridge', 'Break', 'Outro'];
+  const SECTION_COLORS = { Intro: '#5fd0c9', Verse: '#5b86ff', 'Pre-hook': '#b07cff', Hook: '#ff5d73', Bridge: '#ffb347', Break: '#7ee0a1', Outro: '#8f9cb9' };
+  const secById = (id) => (project.sections || []).find((s) => s.id === id) || null;
+  function addSection() {
+    remember();
+    project.sections = project.sections || [];
+    const start = Math.round(Math.max(0, pos) / barSec()) * barSec();
+    const used = project.sections.map((s) => s.name);
+    const name = SECTION_NAMES.find((n) => !used.includes(n)) || 'Verse';
+    const s = { id: newId('s'), name, start, end: start + barSec() * (name === 'Intro' || name === 'Outro' ? 4 : 8) };
+    project.sections.push(s);
+    sel.section = s.id;
+    save();
+    render();
+  }
+  // makes room for a copy: everything from `at` moves `len` seconds later (clips crossing `at` are split)
+  function insertTime(at, len) {
+    for (const t of project.tracks) {
+      const out = [];
+      for (const c of t.clips) {
+        if (c.start + c.dur <= at) { out.push(c); continue; }
+        if (c.start >= at) { out.push({ ...c, start: c.start + len }); continue; }
+        if (c.notes) { saveBuf(c.bufId); delete c.notes; delete c.inst; }
+        out.push({ ...c, dur: at - c.start, fo: 0 });
+        out.push({ ...c, id: newId('c'), start: at + len, offset: c.offset + (at - c.start), dur: c.start + c.dur - at, fi: 0 });
+      }
+      t.clips = out;
+      for (const pt of t.auto || []) if (pt.t >= at) pt.t += len;
+    }
+    for (const s of project.sections || []) { if (s.start >= at) { s.start += len; s.end += len; } else if (s.end > at) s.end += len; }
+  }
+  // the parts of every track inside [a, b], moved to `to`
+  function copyRange(a, b, to) {
+    for (const t of project.tracks) {
+      const copies = [];
+      for (const c of t.clips) {
+        const s = Math.max(a, c.start);
+        const e = Math.min(b, c.start + c.dur);
+        if (e - s < 0.01) continue;
+        const piece = { ...c, id: newId('c'), start: to + (s - a), offset: c.offset + (s - c.start), dur: e - s };
+        if (c.notes && (s > c.start || e < c.start + c.dur)) { delete piece.notes; delete piece.inst; saveBuf(c.bufId); }
+        copies.push(piece);
+      }
+      t.clips.push(...copies);
+    }
+  }
+  const secBar = h('div', { class: 'ms-secbar', hidden: true });
+  function renderSectionBar() {
+    const s = secById(sel.section);
+    secBar.hidden = !s;
+    if (!s) return;
+    const nameSel = h('select', { 'aria-label': 'Section name' }, ...SECTION_NAMES.map((n) => h('option', { value: n }, n)));
+    nameSel.value = s.name;
+    nameSel.addEventListener('change', () => { remember(); s.name = nameSel.value; save(); render(); });
+    const bars = h('input', { type: 'number', min: '1', max: '64', value: String(Math.max(1, Math.round((s.end - s.start) / barSec()))), 'aria-label': 'Length in bars' });
+    bars.addEventListener('change', () => { remember(); s.end = s.start + Math.max(1, Math.min(64, Number(bars.value) || 1)) * barSec(); save(); render(); });
+    const len = s.end - s.start;
+    secBar.replaceChildren(...[
+      h('span', { class: 'ms-secdot', style: `background:${SECTION_COLORS[s.name] || '#5b86ff'}` }),
+      nameSel,
+      h('label', {}, 'Bars', bars),
+      tbtn(L('play', 'Play it'), 'Play this section', () => { pos = s.start; play(s.start); }),
+      tbtn(L('reset', 'Loop it'), 'Repeat this section while you practise or record', () => { project.loop = { a: s.start, b: s.end, on: true }; save(); render(); toast(`Looping the ${s.name}. Press Play.`); }),
+      tbtn(L('copy', 'Repeat it after'), 'Put a copy right after this section (everything later moves along)', () => {
+        remember();
+        insertTime(s.end, len);
+        copyRange(s.start, s.end, s.end);
+        project.sections.push({ id: newId('s'), name: s.name, start: s.end, end: s.end + len });
+        save(); render(); toast(`${s.name} repeated.`);
+      }),
+      tbtn(L('layers', 'Copy to the end'), 'Add a copy of this section at the end of the song', () => {
+        remember();
+        const at = Math.ceil(songEnd() / barSec()) * barSec();
+        copyRange(s.start, s.end, at);
+        project.sections.push({ id: newId('s'), name: s.name, start: at, end: at + len });
+        save(); render(); toast(`${s.name} copied to the end.`);
+      }),
+      tbtn(L('trash', 'Remove label'), 'Remove this section label (the music stays)', () => { remember(); project.sections = project.sections.filter((x) => x !== s); sel.section = null; save(); render(); }, 'btn small danger'),
+      tbtn(L('x'), 'Close', () => { sel.section = null; render(); }),
+    ]);
+  }
+  // loop switch
+  const loopState = h('b', { class: 'ms-switch-state' });
+  const loopBtn = h('button', { type: 'button', class: 'ms-switch', title: 'Repeat a part over and over (great for practising and recording takes). Uses the selected section, or 4 bars from the playhead.', 'aria-label': 'Loop' }, ic('reset'), h('span', {}, 'Loop'), loopState);
+  function showLoop() {
+    const on = Boolean(project.loop?.on);
+    loopState.textContent = on ? `${fmtTime(project.loop.a)}–${fmtTime(project.loop.b)}` : 'Off';
+    loopBtn.classList.toggle('on', on);
+    loopBtn.setAttribute('aria-pressed', String(on));
+  }
+  transport.insertBefore(loopBtn, transport.querySelector('.ms-zoom'));
+  loopBtn.addEventListener('click', () => {
+    if (project.loop?.on) project.loop.on = false;
+    else {
+      const s = secById(sel.section);
+      const a = s ? s.start : Math.floor(Math.max(0, pos) / barSec()) * barSec();
+      project.loop = { a, b: s ? s.end : a + 4 * barSec(), on: true };
+      pos = project.loop.a;
+    }
+    save();
+    render();
+  });
+  // swap in an earlier take for this part
+  function takeSwapper(t, c) {
+    const takes = (t.takes || []).filter((k) => k.start < c.start + c.dur && k.start + k.dur > c.start && bufs.has(k.bufId));
+    if (!takes.length) return null;
+    const pick = h('select', { 'aria-label': 'Swap in an earlier take' }, h('option', { value: '' }, `Swap take (${takes.length} earlier)`),
+      ...takes.map((k, i) => h('option', { value: k.id }, `${k.name || 'Take'} · recorded ${new Date(k.takeAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}${i === takes.length - 1 ? ' (latest)' : ''}`)));
+    pick.addEventListener('change', () => {
+      const k = takes.find((x) => x.id === pick.value);
+      if (!k) return;
+      remember();
+      const s = Math.max(c.start, k.start);
+      const e = Math.min(c.start + c.dur, k.start + k.dur);
+      t.takes.push({ ...c, id: newId('k'), takeAt: Date.now() }); // keep what was there
+      clearRange(t, s, e);
+      const piece = { ...k, id: newId('c'), start: s, offset: k.offset + (s - k.start), dur: e - s };
+      delete piece.takeAt;
+      t.clips.push(piece);
+      sel.clip = piece.id;
+      save();
+      render();
+      toast('Take swapped. Not better? Pick another take or press Undo.');
+    });
+    return pick;
   }
 
   function renderClipBar() {
@@ -984,6 +1135,7 @@ export function songView(app) {
       c.notes ? tbtn(L('piano', 'Edit notes'), 'Open the piano roll to move, stretch, add or delete notes', () => openRoll(c), 'btn small primary') : null,
       c.notes ? null : tbtn(L('layers', 'Separate / remove vocals'), 'Keep only the vocals, drums, bass or music of this clip', () => openSeparate(t, c), 'btn small primary'),
       t.kind !== 'voice' && !c.notes ? tbtn(L('search', 'Find key & tempo'), 'Listen to this clip and suggest the song key and BPM', () => suggestKeyTempo(bufs.get(c.bufId))) : null,
+      takeSwapper(t, c),
       tbtn(L('x'), 'Deselect', () => { sel.clip = null; render(); }),
     ].filter(Boolean));
   }
@@ -1247,7 +1399,7 @@ export function songView(app) {
     tbtn(L('grid', 'New drum part (draw hits)'), 'An empty drum clip you fill in the drum editor', () => newNotesClip('pads')));
 
   const el = h('div', { class: 'ms-song' },
-    h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, clipBar, rollBox, sepBox, insp),
+    h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, secBar, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),
     h('p', { class: 'hint' }, 'Shortcuts: Space play · R record · S split · Delete remove clip · ← → move a beat (Shift: a bar) · Ctrl+Z undo · Ctrl + scroll / pinch to zoom. While Pads & keys is open, your computer keys play the instrument instead.'),

@@ -774,3 +774,21 @@ table.simple td:last-child { text-align: right; }
 .ms-autodot { position: absolute; z-index: 3; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #ffd36b; border: 2px solid #0b1020; box-shadow: 0 0 0 2px #ffd36b55; cursor: grab; touch-action: none; }
 .ms-autodot:active { cursor: grabbing; transform: scale(1.2); }
 .ms-db { min-width: 44px; font-size: 11px; color: #8f9cb9; font-variant-numeric: tabular-nums; text-align: right; }
+
+/* ---------- Sections, loop, takes ---------- */
+.ms .ms-row.ms-sec-row { min-height: 26px; height: 26px; background: #0b1020; }
+.ms-seccorner { display: flex; align-items: center; padding: 2px 8px; }
+.ms-addsec { display: inline-flex; align-items: center; gap: 4px; border: 1px dashed #445caa; background: transparent; color: #a9b5cf; border-radius: 20px; padding: 2px 9px; font: 700 10px 'DM Sans', sans-serif; cursor: pointer; }
+.ms-addsec .mi-wrap { width: 11px; height: 11px; }
+.ms-seclane { position: relative; flex: none; }
+.ms-section { position: absolute; top: 3px; bottom: 3px; border: 0; border-radius: 5px; padding: 0 8px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: color-mix(in srgb, var(--c) 30%, #0b1020); box-shadow: inset 3px 0 0 var(--c); color: #fff; font: 700 11px 'DM Sans', sans-serif; cursor: pointer; }
+.ms-section.sel { outline: 2px solid #fff; outline-offset: -1px; }
+.ms-loopband { position: absolute; top: 0; height: 3px; background: #7ee0a1; }
+.ms-loopshade { position: absolute; top: 0; bottom: 0; z-index: 1; pointer-events: none; background: #7ee0a10f; border-left: 2px solid #7ee0a1aa; border-right: 2px solid #7ee0a1aa; }
+.ms-secbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #0b1020; border: 1px solid #fff4; font-size: 12px; }
+.ms-secbar[hidden] { display: none; }
+.ms-secbar label { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: #c3cde0; }
+.ms-secbar input[type=number] { width: 64px; }
+.ms-secdot { width: 12px; height: 12px; border-radius: 3px; }
+.ms-clipbar select { max-width: 260px; }
+@media (max-width: 650px) { .ms-addsec { padding: 2px 6px; } }

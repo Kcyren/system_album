@@ -114,6 +114,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   // the song view owns the project; make it first so other views can add to it
   made.song = songView(app);
   const cloud = cloudBar(app, { api, upload, features });
+  Object.assign(app, { api, upload, features: features || {}, saveOnline: () => cloud.saveNow({ checkpoint: true }) });
   let start = 'song';
   try { start = localStorage.getItem('sa_music_tab') || 'song'; } catch { /* ignore */ }
   go(tabs.some(([id]) => id === start) ? start : 'song');

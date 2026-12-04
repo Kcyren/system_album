@@ -145,4 +145,35 @@ router.post('/listening/:id', limit(rateLimiter(60 * 1000, 20)), async (req, res
   res.json({ count: await liveCount(id) });
 });
 
+// ------------------------------------------------- private listen links
+// /listen/<token>: a work-in-progress mix shared by the artist for feedback.
+const SHARE_TOKEN = /^[a-z0-9]{24}$/;
+async function shareFor(token) {
+  if (!SHARE_TOKEN.test(String(token))) throw new HttpError(404, 'This link is not valid.');
+  if (!(await schemaFeatures()).v9) throw new HttpError(404, 'This link is not valid.');
+  return must(await db.from('music_shares').select('token,title,audio_path,comments_open,created_at').eq('token', token).maybeSingle(), 'This link has expired or was removed.');
+}
+router.get('/listen/:token', limit(rateLimiter(60 * 1000, 60)), async (req, res) => {
+  const share = await shareFor(req.params.token);
+  const comments = must(await db.from('music_comments').select('id,name,at_seconds,body,created_at').eq('token', share.token).order('at_seconds').limit(300));
+  const profile = await loadProfile();
+  res.set('Cache-Control', 'no-store').json({
+    title: share.title,
+    artist: profile.artist_name || 'Surgthflur',
+    audioUrl: fileUrl(share.audio_path),
+    commentsOpen: share.comments_open,
+    sharedAt: share.created_at,
+    comments: comments.map((c) => ({ id: c.id, name: c.name, at: c.at_seconds, body: c.body, createdAt: c.created_at })),
+  });
+});
+router.post('/listen/:token/comments', guard('listen-comment', 10 * 60 * 1000, 20), async (req, res) => {
+  const share = await shareFor(req.params.token);
+  if (!share.comments_open) throw new HttpError(403, 'Comments are closed for this song.');
+  const name = text(req.body?.name, { name: 'Name', max: 40 }) || 'Someone';
+  const body = text(req.body?.body, { name: 'Comment', max: 500, required: true });
+  const at = Math.max(0, Math.min(3600, Number(req.body?.at) || 0));
+  const row = must(await db.from('music_comments').insert({ token: share.token, name, body, at_seconds: at }).select('id,name,at_seconds,body,created_at').single());
+  res.json({ id: row.id, name: row.name, at: row.at_seconds, body: row.body, createdAt: row.created_at });
+});
+
 module.exports = { router, loadProfile, publicProfile };

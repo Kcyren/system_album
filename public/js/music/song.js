@@ -738,6 +738,10 @@ export function songView(app) {
       e.target.disabled = true;
       try { const f = await songFile('wav'); if (f) saveFile(f, f.name); } finally { e.target.disabled = false; }
     }),
+    tbtn(L('send', 'Share for feedback'), 'Make a private listen link: friends or a producer can listen and leave comments at a moment in the song', async (e) => {
+      e.target.disabled = true;
+      try { await shareForFeedback(); } catch (err) { exportNote.textContent = ''; toast(`Couldn’t share: ${err.message}`); } finally { e.target.disabled = false; }
+    }),
     tbtn(L('layers', 'Download stems (ZIP)'), 'Every track as its own WAV file, for a mix engineer', async (e) => {
       e.target.disabled = true;
       try { await exportStems(); } finally { e.target.disabled = false; }
@@ -1485,6 +1489,55 @@ export function songView(app) {
     for (let i = starts.length; i < 16; i += 1) { app.customPads.delete(48 + i); store(`pad:${48 + i}`, undefined); }
     toast(`Chopped into ${starts.length} pads. Play them: Pads & keys → Bank D (or Beat maker → Pads → Bank D).`);
   }
+  // ---- private listen links + timed comments (feedback)
+  const feedbackBody = h('div', { class: 'ms-fb-body' });
+  const feedback = h('details', { class: 'panel ms-feedback' },
+    h('summary', {}, L('send', 'Feedback (private listen links)')),
+    h('p', { class: 'hint' }, 'Press “Share for feedback” to make a link. Whoever has it can listen and comment at a moment in the song. Tap a comment to jump there.'),
+    feedbackBody);
+  feedback.addEventListener('toggle', () => { if (feedback.open) loadFeedback(); });
+  async function shareForFeedback() {
+    if (!app.features?.musicShare) return toast('Listen links need the database updates 008 and 009 first (supabase/migrations).');
+    await app.saveOnline?.();
+    if (!project.cloudId) return toast('Add something to your song first, then share it.');
+    const file = await songFile('mp3');
+    if (!file) return;
+    exportNote.textContent = 'Uploading the mix…';
+    const ticket = await app.upload(file, 'music');
+    const share = await app.api(`/api/studio/music/projects/${project.cloudId}/shares`, { method: 'POST', body: { title: songName(), path: ticket.path } });
+    exportNote.textContent = '';
+    try { await navigator.clipboard.writeText(share.url); toast('Link copied — paste it in a message to a friend or producer.'); } catch { toast('Link ready — copy it from the Feedback panel.'); }
+    feedback.open = true;
+    loadFeedback();
+  }
+  async function loadFeedback() {
+    if (!app.features?.musicShare || !project.cloudId) {
+      feedbackBody.replaceChildren(h('p', { class: 'muted small' }, app.features?.musicShare ? 'No links yet for this song.' : 'Listen links need the database updates 008 and 009 (supabase/migrations).'));
+      return;
+    }
+    feedbackBody.replaceChildren(h('p', { class: 'muted small' }, 'Loading…'));
+    try {
+      const shares = await app.api(`/api/studio/music/projects/${project.cloudId}/shares`);
+      if (!shares.length) { feedbackBody.replaceChildren(h('p', { class: 'muted small' }, 'No links yet for this song.')); return; }
+      feedbackBody.replaceChildren(...shares.map((s) => {
+        const link = h('input', { class: 'ms-fb-link', readonly: true, value: s.url, 'aria-label': 'Listen link', onclick: (e) => e.target.select() });
+        return h('div', { class: 'ms-fb-share' },
+          h('div', { class: 'ms-fb-head' },
+            h('b', {}, s.title), h('small', { class: 'muted' }, `shared ${new Date(s.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ${s.comments.length} comment${s.comments.length === 1 ? '' : 's'}`)),
+          h('div', { class: 'ms-fb-tools' }, link,
+            tbtn(L('copy', 'Copy'), 'Copy the link', async () => { try { await navigator.clipboard.writeText(s.url); toast('Link copied.'); } catch { link.select(); } }),
+            tbtn(L('trash', 'Delete link'), 'The link stops working and its comments are removed', async () => {
+              if (!confirm('Delete this link? It stops working and its comments are removed.')) return;
+              await app.api(`/api/studio/music/shares/${s.token}`, { method: 'DELETE' });
+              loadFeedback();
+            }, 'btn small danger')),
+          h('ul', { class: 'ms-fb-comments' }, ...(s.comments.length ? s.comments.map((c) => h('li', { title: 'Jump to this moment', onclick: () => { pos = c.at; play(c.at); } },
+            h('span', { class: 'ms-fb-at' }, fmtTime(c.at).replace(/\.\d$/, '')),
+            h('span', {}, h('b', {}, c.name), ' ', c.body),
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete comment', onclick: async (e) => { e.stopPropagation(); await app.api(`/api/studio/music/comments/${c.id}`, { method: 'DELETE' }); loadFeedback(); } }, ic('x')))) : [h('li', { class: 'muted small' }, 'No comments yet.')])));
+      }));
+    } catch (e) { feedbackBody.replaceChildren(h('p', { class: 'muted small' }, e.message)); }
+  }
   lyr = lyricsPanel(app, { project: () => project, now: () => (live ? now() : pos), isPlaying: () => Boolean(live), changed: () => save(), tracks: app.tracks || [] });
   const el = h('div', { class: 'ms-song' },
     lyr.el,
@@ -1492,6 +1545,7 @@ export function songView(app) {
     h('div', { class: 'panel ms-deck' }, transport, addBar, suggest, tl, secBar, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar),
+    feedback,
     h('p', { class: 'hint' }, 'Shortcuts: Space play · R record · S split · Delete remove clip · ← → move a beat (Shift: a bar) · Ctrl+Z undo · Ctrl + scroll / pinch to zoom. While Pads & keys is open, your computer keys play the instrument instead.'),
     dock,
   );

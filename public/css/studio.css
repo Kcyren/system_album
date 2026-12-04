@@ -821,3 +821,18 @@ table.simple td:last-child { text-align: right; }
 .ms-lib-item b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ms-lib-item small { color: #8f9cb9; font-size: 11px; }
 @media (max-width: 650px) { .ms-lib-body { grid-template-columns: 1fr; } .ms-lib-item .btn:not(.primary) { display: none; } }
+
+/* ---------- Feedback (listen links) ---------- */
+.ms-feedback > summary { cursor: pointer; font-weight: 700; }
+.ms-fb-body { display: grid; gap: 12px; margin-top: 10px; }
+.ms-fb-share { padding: 12px; border-radius: 10px; background: #0b1020; border: 1px solid #222c48; display: grid; gap: 8px; }
+.ms-fb-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.ms-fb-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ms-fb-link { flex: 1 1 260px; min-width: 0; background: #070a16; color: #c5d3ff; border: 1px solid #303c5b; border-radius: 6px; padding: 7px 9px; font-size: 12px; }
+.ms-fb-comments { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ms-fb-comments li { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #dbe3f5; }
+.ms-fb-comments li:hover { background: #ffffff0a; }
+.ms-fb-comments li > span:nth-child(2) { flex: 1; overflow-wrap: anywhere; }
+.ms-fb-at { flex: none; padding: 2px 7px; border-radius: 5px; background: #3a2a0b; color: #ffe2a3; font: 700 11px 'Space Grotesk', sans-serif; }
+.ms-fb-comments .icon-btn { background: none; border: 0; color: #8f9cb9; cursor: pointer; width: 24px; height: 24px; }
+.ms-fb-comments .icon-btn .mi-wrap { width: 12px; height: 12px; }

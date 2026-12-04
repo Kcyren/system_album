@@ -124,6 +124,7 @@ router.get('/features', async (req, res) => {
     emailSetup: emailsEnabled() ? (v3 ? 'ready' : 'needs-migration') : 'not-configured',
     maxUploadMb: config.maxUploadMb,
     music: (await schemaFeatures()).v8,
+    musicShare: (await schemaFeatures()).v9,
   });
 });
 
@@ -588,5 +589,53 @@ router.delete('/music/projects/:id', async (req, res) => {
   const row = must(await db.from('music_projects').select('audio_paths').eq('id', id).maybeSingle(), 'That song was not found.');
   must(await db.from('music_projects').delete().eq('id', id));
   await removeFiles((row.audio_paths || []).filter((path) => MUSIC_PATH.test(path)));
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------- listen links (feedback)
+async function needShares() {
+  if (!(await schemaFeatures()).v9) throw new HttpError(503, 'Listen links need a one-time database update: run supabase/migrations/009_music_shares.sql in the Supabase SQL Editor.');
+}
+const SHARE_TOKEN = /^[a-z0-9]{24}$/;
+
+router.post('/music/projects/:id/shares', async (req, res) => {
+  await needShares();
+  const id = musicId(req.params.id);
+  const { title, path } = req.body || {};
+  if (typeof path !== 'string' || !MUSIC_PATH.test(path)) throw bad('The shared mix upload is not valid.');
+  const { data: exists } = await storage().exists(path);
+  if (!exists) throw bad('The shared mix was not found. Please try again.');
+  must(await db.from('music_projects').select('id').eq('id', id).maybeSingle(), 'Save the song online first.');
+  const token = randomId(24);
+  must(await db.from('music_shares').insert({ token, project_id: id, title: text(title, { name: 'Title', max: 120 }) || 'Untitled song', audio_path: path }));
+  const base = config.publicUrl || `${req.protocol}://${req.get('host')}`;
+  res.json({ token, url: `${base}/listen/${token}` });
+});
+
+router.get('/music/projects/:id/shares', async (req, res) => {
+  await needShares();
+  const shares = must(await db.from('music_shares').select('token,title,created_at').eq('project_id', musicId(req.params.id)).order('created_at', { ascending: false }).limit(20));
+  const tokens = shares.map((x) => x.token);
+  const comments = tokens.length ? must(await db.from('music_comments').select('id,token,name,at_seconds,body,created_at').in('token', tokens).order('at_seconds')) : [];
+  const base = config.publicUrl || `${req.protocol}://${req.get('host')}`;
+  res.json(shares.map((x) => ({
+    token: x.token, title: x.title, createdAt: x.created_at, url: `${base}/listen/${x.token}`,
+    comments: comments.filter((c) => c.token === x.token).map((c) => ({ id: c.id, name: c.name, at: c.at_seconds, body: c.body, createdAt: c.created_at })),
+  })));
+});
+
+router.delete('/music/shares/:token', async (req, res) => {
+  await needShares();
+  const token = String(req.params.token);
+  if (!SHARE_TOKEN.test(token)) throw bad('Unknown link.');
+  const row = must(await db.from('music_shares').select('audio_path').eq('token', token).maybeSingle(), 'That link was not found.');
+  must(await db.from('music_shares').delete().eq('token', token));
+  if (MUSIC_PATH.test(row.audio_path)) await removeFiles([row.audio_path]);
+  res.json({ ok: true });
+});
+
+router.delete('/music/comments/:id', async (req, res) => {
+  await needShares();
+  must(await db.from('music_comments').delete().eq('id', Number(req.params.id) || 0));
   res.json({ ok: true });
 });

@@ -90,6 +90,11 @@ router.get('/album/:id', async (req, res) => {
   });
 });
 
+// Private "listen" link for feedback on a work-in-progress song (never indexed).
+router.get('/listen/:token', (req, res) => {
+  res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex, nofollow').sendFile(view('listen.html'));
+});
+
 router.get('/studio', (req, res) => {
   res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').sendFile(view('studio.html'));
 });

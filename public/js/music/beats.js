@@ -2,7 +2,7 @@
 // chord loops in the song key, your own pad sounds, and "Add to song".
 import {
   audio, liveMaster, PADS, PAD_KEYS, playPad, offline, makeOut, chordOn, PROGRESSIONS, INSTRUMENTS,
-  store, load, bufferToStore, bufferFromStore, cleanVoice, NOTE_NAMES, recorderNode, loadInstrument,
+  store, load, bufferToStore, bufferFromStore, cleanVoice, NOTE_NAMES, recorderNode, loadInstrument, KITS, loadKit, loadPadBank,
 } from './engine.js';
 import { launchpadPanel } from './launchpad.js';
 import { L, ic, setL } from './icons.js';
@@ -150,12 +150,16 @@ export function beatsView(app) {
 
   // ---- pads
   let bank = 0; // 0 = bank A (drums), 16 = bank B (FX & musical hits)
-  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums'], ['C', 32, 'Bank C — more kicks, snares, hats & percussion'], ['D', 48, 'Bank D — your chops (Song → a clip → Chop to pads)']].map(([label, base, title]) => h('button', {
+  const bankBtns = [['A', 0, 'Bank A — drum kit'], ['B', 16, 'Bank B — FX, 808 slides, stabs, strums'], ['C', 32, 'Bank C — more kicks, snares, hats & percussion'], ['D', 48, 'Bank D — your chops (Song → a clip → Chop to pads)'], ['E', 64, 'Bank E — real instrument hits (taiko, timpani, orchestra hit, steel drum…)'], ['F', 80, 'Bank F — real drum hits from many recorded kits']].map(([label, base, title]) => h('button', {
     type: 'button', class: `ms-bank${base === 0 ? ' on' : ''}`, title,
     onclick: () => {
       bank = base;
       bankBtns.forEach((b, n) => b.classList.toggle('on', n === base / 16));
       if (base === 16) { loadInstrument('grand').catch(() => {}); loadInstrument('brass').catch(() => {}); }
+      if (base >= 64) {
+        kitNote.textContent = 'Loading real sounds…';
+        loadPadBank(base).then((r) => { kitNote.textContent = r.some((x) => x.status === 'rejected') ? 'Some sounds couldn’t download (offline?) — built-in ones play instead.' : ''; });
+      }
       if (editing !== null) editing = bank;
       drawPads();
       drawPadEdit();
@@ -365,6 +369,7 @@ export function beatsView(app) {
 
   // ---- render offline (for Add to song / download)
   async function renderBars(bars) {
+    await Promise.allSettled(pat.rows.map((r) => PADS[r.pad]?.load?.()).filter(Boolean)); // real sounds in the file too
     const len = bars * barSec() + 2;
     const ctx = offline(len);
     const out = makeOut(ctx);
@@ -480,8 +485,21 @@ export function beatsView(app) {
           },
         }, L('download', 'Download beat')),
         dragChip));
+  // real recorded drum kit for kick / snare / hats / toms
+  const kitSel = h('select', { 'aria-label': 'Drum kit', title: 'Real recorded drums for Kick, Snare, Hi-hat, Open hat and Toms. Downloaded once, then kept in this browser.' },
+    ...Object.entries(KITS).map(([id, k]) => h('option', { value: id }, k.name)));
+  kitSel.value = KITS[app.settings.kit] ? app.settings.kit : 'acoustic';
+  const kitNote = h('span', { class: 'muted small', role: 'status' });
+  kitSel.addEventListener('change', async () => {
+    app.set({ kit: kitSel.value });
+    kitNote.textContent = KITS[kitSel.value].dir ? 'Loading real drums…' : '';
+    const ok = await loadKit(kitSel.value);
+    kitNote.textContent = ok ? '' : 'Couldn’t download the kit — using the built-in drums.';
+    if (ok) hitPad(0);
+  });
   const padsPanel = h('div', { class: 'panel' },
       h('div', { class: 'ms-transport' }, h('h3', {}, L('grid', 'Pads')), h('span', { class: 'ms-banks' }, ...bankBtns), editToggle,
+        h('label', { class: 'ms-kit' }, L('drum', 'Kit'), kitSel, kitNote),
         h('label', { class: 'check', title: 'While the beat plays, pads you hit are saved into the pattern, on time' }, tapToggle, 'Tap into the beat (saves your pad hits into the pattern)')),
       h('p', { class: 'hint' }, 'Tap the pads or use your keyboard: 1 2 3 4 / Q W E R / A S D F / Z X C V. 808 bass and Chord stab follow the song key.'),
       h('div', { class: 'ms-padrig' }, padsEl),

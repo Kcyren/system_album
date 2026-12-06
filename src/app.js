@@ -31,7 +31,7 @@ const csp = [
 // The Creator Studio may also load the free in-browser speech model (auto-lyrics).
 const studioCsp = csp
   .replace("script-src 'self'", "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'")
-  .replace(`connect-src 'self' ${supabase}`, `connect-src 'self' ${supabase} https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co`)
+  .replace(`connect-src 'self' ${supabase}`, `connect-src 'self' ${supabase} https://cdn.jsdelivr.net https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`)
   .replace("worker-src 'self'", "worker-src 'self' blob:");
 
 app.use((req, res, next) => {

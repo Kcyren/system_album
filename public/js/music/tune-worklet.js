@@ -2,7 +2,9 @@
 // Every ~10 ms it measures the sung pitch (YIN), picks the nearest note in the
 // song's key and shifts the voice there with a small two-tap pitch shifter
 // (about 20 ms of delay). Settings arrive through the port:
-// { key, scale: 'minor' | 'major', amount: 0..1, speed: seconds (0 = instant), on }
+// { key, scale: 'minor' | 'major', steps: [0..11] notes allowed (optional), amount: 0..1,
+//   speed: seconds (0 = instant), keep: semitones left alone, vib: [Hz, semitones] | null,
+//   shift: semitones added after tuning, on }
 const SCALES = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11] };
 
 class LiveTune extends AudioWorkletProcessor {
@@ -29,6 +31,7 @@ class LiveTune extends AudioWorkletProcessor {
     this.w = 0;
     this.W = Math.round(sampleRate * 0.022);
     this.phase = 0;
+    this.vibT = 0;
   }
 
   detect() {
@@ -60,10 +63,10 @@ class LiveTune extends AudioWorkletProcessor {
 
   snap(m) {
     const { key, scale } = this.cfg;
-    const steps = SCALES[scale] || SCALES.minor;
+    const steps = this.cfg.steps || SCALES[scale] || SCALES.minor;
     let best = Math.round(m);
     let dist = Infinity;
-    for (let n = Math.floor(m) - 2; n <= Math.ceil(m) + 2; n += 1) {
+    for (let n = Math.floor(m) - 3; n <= Math.ceil(m) + 3; n += 1) {
       if (steps.includes((((n - key) % 12) + 12) % 12) && Math.abs(n - m) < dist) { best = n; dist = Math.abs(n - m); }
     }
     return best;
@@ -92,15 +95,20 @@ class LiveTune extends AudioWorkletProcessor {
           const f = this.detect();
           if (on && f > 0) {
             const m = 69 + 12 * Math.log2(f / 440);
-            const want = (this.snap(m) - m) * amount;
-            this.target = 2 ** (want / 12);
-          } else this.target = 1;
+            let fix = this.snap(m) - m;
+            if (this.cfg.keep && Math.abs(fix) < this.cfg.keep) fix = 0;
+            this.voiced = true;
+            this.target = 2 ** ((fix * amount + (this.cfg.shift || 0)) / 12);
+          } else { this.voiced = false; this.target = on && this.cfg.shift ? 2 ** (this.cfg.shift / 12) : 1; }
         }
       }
       this.ratio += (this.target - this.ratio) * alpha;
+      let ratio = this.ratio;
+      const vib = this.cfg.vib;
+      if (on && vib && this.voiced) { this.vibT += 1 / sampleRate; ratio *= 2 ** ((vib[1] * Math.sin(2 * Math.PI * vib[0] * this.vibT)) / 12); }
       // --- two-tap pitch shifter
       this.ring[this.w] = v;
-      this.phase = (this.phase + (1 - this.ratio) / this.W + 1) % 1;
+      this.phase = (this.phase + (1 - ratio) / this.W + 1) % 1;
       const p2 = (this.phase + 0.5) % 1;
       const read = (p) => {
         const delay = 2 + p * this.W;

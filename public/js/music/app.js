@@ -1,12 +1,14 @@
 // Music Studio: make songs in the browser. Song (multitrack), Beat maker,
 // Keys, Tuner and a beginner guide share one key/tempo and one microphone.
 import { h, icon } from '../ui.js';
-import { audio, NOTE_NAMES, openMic, load, store, loadLiveTune } from './engine.js';
+import { audio, NOTE_NAMES, openMic, load, store, loadLiveTune, loadKit } from './engine.js';
 import { songView } from './song.js';
 import { beatsView } from './beats.js';
 import { keysView } from './keys.js';
 import { tunerView } from './tuner.js';
 import { launchpad } from './launchpad.js';
+import { voiceBeatView } from './voicebeat.js';
+import { djView } from './dj.js';
 import { cloudBar } from './cloud.js';
 import { L, ic, setL } from './icons.js';
 
@@ -17,7 +19,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { saved = {}; }
   const app = {
     h, icon, toast, useFile,
-    settings: { key: 9, scale: 'minor', bpm: 90, metronome: false, countIn: true, snap: true, micGain: 1, monitor: false, monitorFx: true, monitorTune: true, cleanUp: true, latencyMs: 0, micId: '', ...saved },
+    settings: { key: 9, scale: 'minor', bpm: 90, metronome: false, countIn: true, snap: true, micGain: 1, monitor: false, monitorFx: true, monitorTune: true, cleanUp: true, latencyMs: 0, micId: '', kit: 'acoustic', studioMode: false, ...saved },
     listeners: new Set(),
     onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
     set(patch) {
@@ -34,6 +36,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     mic: null,
   };
   app.mic = micManager(app);
+  loadKit(app.settings.kit).catch(() => {}); // real drums (built-in ones play until they arrive)
 
   // ---- song settings bar (shared by every view)
   const keySel = h('select', { 'aria-label': 'Song key' }, ...NOTE_NAMES.map((n, i) => h('option', { value: String(i) }, n)));
@@ -59,7 +62,23 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
       setTimeout(() => tapBtn.classList.remove('tapped'), 90);
     },
   }, 'Tap tempo');
+  // Studio mode: the Song opens as a full-window, dark DAW workspace (big timeline,
+  // numbered tracks with level meters, a hardware-style counter). Esc or the button leaves it.
+  const studioBtn = h('button', { class: 'btn small ms-studio-btn', type: 'button', title: 'Open the Song as a full-window studio, like a desktop recording program (Esc to leave)' });
+  const showStudio = () => {
+    const on = Boolean(app.settings.studioMode);
+    settingsBar.closest('.ms')?.classList.toggle('studio-mode', on);
+    document.documentElement.classList.toggle('ms-studio-open', on);
+    setL(studioBtn, on ? 'x' : 'knob', on ? 'Exit studio' : 'Studio mode');
+    studioBtn.classList.toggle('primary', !on);
+  };
+  studioBtn.addEventListener('click', () => {
+    app.set({ studioMode: !app.settings.studioMode });
+    if (app.settings.studioMode) { go('song'); window.scrollTo(0, 0); }
+    showStudio();
+  });
   const settingsBar = h('div', { class: 'ms-settings' },
+    studioBtn,
     h('label', {}, 'Key', keySel, scaleSel),
     h('label', {}, 'Tempo', bpmIn, h('span', { class: 'muted small' }, 'BPM'), tapBtn),
     h('span', { class: 'ms-settings-hint' }, 'Auto-tune, chords, the keyboard and the beat all follow this.'),
@@ -80,6 +99,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     ['song', 'sliders', 'Song', 'Import instrumentals, record your voice, edit, mix, export'],
     ['beats', 'drum', 'Beat maker', 'Drum pads and a beat sequencer with ready-made beats'],
     ['keys', 'piano', 'Keys', 'Piano keyboard, one-finger chords, record melodies'],
+    ['voice', 'mic', 'Voice → beat', 'Beatbox or hum and it becomes a beat or a melody'],
+    ['dj', 'headphones', 'DJ', 'Two decks and a crossfader: mix songs like a DJ'],
     ['tuner', 'tuner', 'Tuner', 'See which note you are singing'],
     ['guide', 'help', 'How to', 'Step-by-step guide for beginners'],
   ];
@@ -99,7 +120,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   }
   // views are built once and kept (so the Launchpad can play drums/keys from any tab)
   function make(id) {
-    if (!made[id]) made[id] = ({ song: songView, beats: beatsView, keys: keysView, tuner: tunerView, guide: guideView })[id](app);
+    if (!made[id]) made[id] = ({ song: songView, beats: beatsView, keys: keysView, voice: voiceBeatView, dj: djView, tuner: tunerView, guide: guideView })[id](app);
     return made[id];
   }
   app.go = go;
@@ -121,6 +142,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
 
   // keyboard shortcuts go to the visible view
   const onKey = (e) => {
+    if (e.key === 'Escape' && app.settings.studioMode && !document.fullscreenElement && !e.target.closest?.('input, select, textarea, dialog')) { studioBtn.click(); return; }
     if (e.target.closest?.('input, select, textarea, [contenteditable]') || e.ctrlKey && !['z', 'y'].includes(e.key.toLowerCase()) || e.altKey) return;
     made[current]?.key?.(e);
   };
@@ -136,6 +158,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     ['drum', 'Make a beat', 'Drums, 808 and chords', 'beats', 'Pick a ready beat from the list and press Play. Tap squares to change it, then “Add to song”.'],
     ['piano', 'Play keys or guitar', 'Piano, guitar, strings…', 'keys', 'Choose a sound (try Grand piano or Acoustic guitar). Keep “Only notes in key” on so every note fits.'],
     ['grid', 'Use my Launchpad / Launchkey', 'Plug in with USB', 'beats', 'Scroll to the Launchpad panel and press Connect. Allow MIDI when the browser asks.'],
+    ['mic', 'Beatbox a beat', 'Or hum a melody', 'voice', 'Choose Beatbox or Hum, press Record, wait for the 4 count-in clicks, then make the sounds. Press Stop — your beat appears with real drums.'],
+    ['headphones', 'DJ a mix', 'Two decks + crossfader', 'dj', 'Load a song on each deck, play A, play B, press SYNC on B, then slide the crossfader. Record mix keeps your set.'],
     ['tuner', 'Warm up my voice', 'See if I sing in tune', 'tuner', 'Turn the mic on and sing a long note — aim for the green middle.'],
   ];
   let hideStart = false;
@@ -148,12 +172,16 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     }, ic(iconName), h('b', {}, title), h('small', {}, sub)))));
   app.showStart = () => { startBox.hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); try { localStorage.removeItem('sa_music_start'); } catch { /* ignore */ } };
   const el = h('div', { class: 'ms' }, cloud.el, startBox, settingsBar, tabBar, tipBar, body);
+  showStudio();
+  if (app.settings.studioMode && current !== 'song') go('song');
   return {
     el,
     leave() {
       removeEventListener('keydown', onKey);
       removeEventListener('keyup', onKeyUp);
+      made.dj?.stopAll?.();
       for (const v of Object.values(made)) v?.hide?.();
+      document.documentElement.classList.remove('ms-studio-open');
       app.mic.close();
       app.lp.close();
       cloud.leave();

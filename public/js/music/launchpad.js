@@ -142,26 +142,45 @@ export function launchpad(app) {
     }
   }
 
+  // Port names differ per system. Launchpad X: Windows "LPX MIDI" (= its DAW port) and
+  // "MIDIIN2 (LPX MIDI)" (= the MIDI port the pads use in programmer mode); Mac "LPX DAW" / "LPX MIDI".
+  // Launchkey: the first port is MIDI, "MIDIIN2 (…)" / "… DAW Port" is the DAW port.
+  // So: for a Launchpad listen to every port (and drop a repeat of the same message
+  // from the other port); for other controllers skip the DAW port.
+  const isLp = (p) => /launchpad|lpx/i.test(p.name || '');
+  const isDawPort = (p) => /daw|midiin2|midiout2/i.test(p.name || '');
+  let last = { key: '', t: 0 };
+  function fromPort(e, fromLp) {
+    const key = Array.prototype.join.call(e.data, ',');
+    const t = e.timeStamp || performance.now();
+    if (fromLp && key === last.key && t - last.t < 8) return; // same press seen on the Launchpad's second port
+    last = { key, t };
+    onMessage(e, fromLp);
+  }
+  let busy = [];
   function scan() {
     const a = lp.access;
     if (!a) return;
-    const isLp = (p) => /launchpad|lpx/i.test(p.name || '') && !/daw|midiin2|midiout2/i.test(p.name || '');
     let found = '';
+    busy = [];
     for (const input of a.inputs.values()) {
-      if (/daw|midiin2/i.test(input.name || '')) { input.onmidimessage = null; continue; } // the controller's DAW port
       const fromLp = isLp(input);
-      input.onmidimessage = (e) => onMessage(e, fromLp);
-      if (fromLp) found = input.name;
+      if (!fromLp && isDawPort(input)) { input.onmidimessage = null; continue; }
+      input.onmidimessage = (e) => fromPort(e, fromLp);
+      input.open?.().catch(() => busy.push(input.name));
+      if (fromLp) found = found && isLp({ name: found }) ? found : input.name.replace(/^MIDIIN2 \((.*)\)$/, '$1');
       else if (!found) found = input.name;
     }
-    const out = [...a.outputs.values()].find(isLp) || null;
-    const changed = out !== lp.out;
-    lp.out = out;
-    lp.name = out?.name || found || '';
+    const outs = [...a.outputs.values()].filter(isLp);
+    for (const o of outs) o.open?.().catch(() => busy.push(o.name));
+    const sig = outs.map((o) => o.id).join('|');
+    const changed = sig !== (lp.outSig || '');
+    lp.outSig = sig;
+    // lights / mode messages go to every Launchpad port (it accepts them on both)
+    lp.out = outs.length ? { name: outs[0].name, send: (msg) => { for (const o of outs) { try { o.send(msg); } catch { /* port gone */ } } } } : null;
+    lp.name = (lp.out ? lp.out.name.replace(/^MIDIOUT2 \((.*)\)$/, '$1') : '') || found || '';
     lp.connected = Boolean(lp.name);
-    if (out && changed && lp.sysex) {
-      try { out.send([...SYSEX_HEAD, 0x0e, 0x01, 0xf7]); } catch { /* ignore */ } // programmer mode
-    }
+    if (lp.out && changed && lp.sysex) lp.out.send([...SYSEX_HEAD, 0x0e, 0x01, 0xf7]); // programmer mode
     lp.refresh();
   }
 
@@ -184,7 +203,9 @@ export function launchpad(app) {
     lp.access.onstatechange = scan;
     scan();
     if (quiet) return lp.connected;
-    if (!lp.connected) app.toast('No MIDI device found. Plug in the Launchpad with USB, then press Connect again.');
+    await new Promise((r) => setTimeout(r, 300)); // let the ports open
+    if (busy.length) { app.toast(`${busy[0]} is being used by another program (FL Studio, Ableton, Novation Components…). Close it, unplug and replug the device, then press Connect again.`); return false; }
+    if (!lp.connected) app.toast('No MIDI device found. Plug in the Launchpad with USB (not a charge-only cable), close FL Studio / Ableton if they are open, then press Connect again.');
     else app.toast(`${lp.name} connected${lp.out && lp.sysex ? ' — the pads are lit!' : ''} Play it on any screen. To record it into your song: Song → Pads & keys → Record what I play.`);
     return lp.connected;
   };

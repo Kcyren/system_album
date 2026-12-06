@@ -1,6 +1,7 @@
 // Music Studio sound engine: drum pads, instruments, voice effects, auto-tune,
-// pitch detection (tuner) and WAV export. Everything is made with the Web Audio
-// API, so no sound files have to be downloaded.
+// pitch detection (tuner) and WAV export. Most sounds are made with the Web Audio
+// API; real recorded drum kits, instruments and reverb rooms are downloaded once
+// and kept in this browser (made-up sounds stand in until they arrive).
 // Every sound function takes (ctx, out, time, ...) so the same code plays live
 // and renders offline (for "Add to song" and "Export").
 
@@ -241,6 +242,19 @@ function zap(ctx, out, t, o = {}) {
 // Plays pad `i`: the built-in sound, or the person's own sound if they loaded one.
 export function playPad(ctx, out, t, i, custom, opts = {}) {
   const own = custom?.get(i);
+  const real = !own && kitNow.map?.get(i);
+  if (real) {
+    const v = (opts.vel ?? 1) * real.gain;
+    const s = ctx.createBufferSource();
+    s.buffer = real.buf;
+    const g = ctx.createGain();
+    g.gain.value = v;
+    if (real.cut) { g.gain.setValueAtTime(v, t + real.cut); g.gain.setTargetAtTime(0, t + real.cut, real.cut / 3); }
+    chain(s, g, out);
+    s.start(t);
+    s.stop(t + (real.cut ? real.cut * 5 : real.buf.duration));
+    return;
+  }
   if (own) {
     const s = ctx.createBufferSource();
     s.buffer = own;
@@ -251,6 +265,51 @@ export function playPad(ctx, out, t, i, custom, opts = {}) {
     return;
   }
   PADS[i].play(ctx, out, t, opts);
+}
+
+// --------------------------------------------------------- real drum kits
+// Recorded kits for the main drum pads (kick, snare, hats, toms). Same source as
+// the real rooms (Google Chrome Labs web-audio-samples, Apache-2.0).
+export const KITS = {
+  acoustic: { name: 'Acoustic drum kit (real)', dir: 'acoustic-kit' },
+  kit3: { name: 'Live room kit (real)', dir: 'Kit3' },
+  kit8: { name: 'Tight studio kit (real)', dir: 'Kit8' },
+  linn: { name: '80s drum machine (sampled)', dir: 'LINN' },
+  r8: { name: '90s drum machine (sampled)', dir: 'R8' },
+  cr78: { name: 'Vintage rhythm box (sampled)', dir: 'CR78' },
+  techno: { name: 'Techno machine (sampled)', dir: 'Techno' },
+  fm: { name: 'FM drum machine (sampled)', dir: '4OP-FM' },
+  kpr: { name: 'Compact drum machine (sampled)', dir: 'KPR77' },
+  stark: { name: 'Hard electronic kit (sampled)', dir: 'Stark' },
+  cheeba1: { name: 'Hip-hop kit 1 (real)', dir: 'TheCheebacabra1' },
+  cheeba2: { name: 'Hip-hop kit 2 (real)', dir: 'TheCheebacabra2' },
+  break8: { name: 'Breakbeat kit 1 (real)', dir: 'breakbeat8' },
+  break9: { name: 'Breakbeat kit 2 (real)', dir: 'breakbeat9' },
+  break13: { name: 'Breakbeat kit 3 (real)', dir: 'breakbeat13' },
+  synth: { name: 'Electronic (made in the browser)' },
+};
+// pad index -> [file, volume, cut-off seconds (0 = let it ring)]
+const KIT_PADS = { 0: ['kick', 1, 0], 1: ['snare', 0.9, 0], 3: ['hihat', 0.6, 0.07], 4: ['hihat', 0.65, 0], 8: ['tom3', 0.85, 0], 9: ['tom1', 0.85, 0] };
+const kitNow = { id: 'synth', map: null };
+const kitBanks = new Map();
+export async function loadKit(id) {
+  kitNow.id = id;
+  if (!KITS[id]?.dir) { kitNow.map = null; return true; }
+  if (!kitBanks.has(id)) {
+    const job = (async () => {
+      const ctx = audio();
+      const files = [...new Set(Object.values(KIT_PADS).map(([f]) => f))];
+      const decoded = new Map(await Promise.all(files.map(async (f) => [f, await ctx.decodeAudioData((await sampleFile(`drum-samples/${KITS[id].dir}/${f}.wav`)).slice(0))])));
+      return new Map(Object.entries(KIT_PADS).map(([i, [f, gain, cut]]) => [Number(i), { buf: decoded.get(f), gain, cut }]));
+    })();
+    kitBanks.set(id, job);
+    job.catch(() => kitBanks.delete(id));
+  }
+  try {
+    const map = await kitBanks.get(id);
+    if (kitNow.id === id) kitNow.map = map;
+    return true;
+  } catch { if (kitNow.id === id) kitNow.map = null; return false; }
 }
 
 // ----------------------------------------------------------- instruments
@@ -376,8 +435,79 @@ function pluck(ctx, out, t, m, v = 0.8) {
 }
 
 // ------------------------------------------------------- voice effects
+// Real recorded spaces (impulse responses): a click recorded in a real room,
+// hall, echo chamber or spring unit, so the reverb is that room's real sound.
+// From Google Chrome Labs' web-audio-samples (Apache-2.0), pinned to one version,
+// downloaded once and kept in this browser. Until a room has loaded, a made-up
+// reverb of the same length is used so nothing waits.
+const SAMPLES_BASE = 'https://cdn.jsdelivr.net/gh/GoogleChromeLabs/web-audio-samples@e549c0371ea765c43ad5448fe8ee7076a5d36dab/src/sounds/';
+const SAMPLES_RAW = 'https://raw.githubusercontent.com/GoogleChromeLabs/web-audio-samples/e549c0371ea765c43ad5448fe8ee7076a5d36dab/src/sounds/';
+// jsDelivr refuses files it hasn't cached yet from big repos (403), so fall back to GitHub's raw files
+async function fetchFirst(urls) {
+  let last;
+  for (const url of urls) {
+    try { const res = await fetch(url); if (res.ok) return res; last = new Error(`download failed (${res.status})`); } catch (e) { last = e; }
+  }
+  throw last || new Error('download failed');
+}
+export const ROOMS = {
+  booth: { name: 'Vocal booth (real small room)', file: 'impulse-responses/kitchen-true-stereo.wav', len: 1.4 },
+  plate: { name: 'Plate reverb (real studio unit)', file: 'impulse-responses/matrix-reverb2.wav', len: 2.8 },
+  hall: { name: 'Concert hall (real)', file: 'impulse-responses/cardiod-35-10-spread.wav', len: 3.6 },
+  church: { name: 'Big hall / church (real)', file: 'impulse-responses/omni-35-10.wav', len: 4.1 },
+  chamber: { name: 'Echo chamber (real)', file: 'impulse-responses/echo-chamber.wav', len: 4 },
+  warehouse: { name: 'Warehouse / cave (real)', file: 'impulse-responses/tim-warehouse-stretch1.wav', len: 5.7 },
+  spring: { name: 'Spring reverb (real)', file: 'impulse-responses/feedback-spring.wav', len: 4 },
+  space: { name: 'Cosmic (long)', file: 'impulse-responses/cosmic-ping-long.wav', len: 7.5 },
+  phone: { name: 'Phone speaker (real)', file: 'impulse-responses/filter-telephone.wav', len: 1.6 },
+};
+const roomFiles = new Map(); // file -> Promise<ArrayBuffer>
+const roomBufs = new Map(); // `${sampleRate}|${room}` -> AudioBuffer
+const roomJobs = new Map();
+function sampleFile(file) {
+  if (!roomFiles.has(file)) {
+    const job = (async () => {
+      const kept = await load(`snd:${file}`);
+      if (kept) return kept;
+      const res = await fetchFirst([SAMPLES_BASE + file, SAMPLES_RAW + file]);
+      const bytes = await res.arrayBuffer();
+      store(`snd:${file}`, bytes);
+      return bytes;
+    })();
+    job.catch(() => roomFiles.delete(file));
+    roomFiles.set(file, job);
+  }
+  return roomFiles.get(file);
+}
+// Decodes a room for one sample rate (a reverb must match its context's rate).
+export function loadRoom(id, sampleRate = audio().sampleRate) {
+  const k = `${sampleRate}|${id}`;
+  if (!ROOMS[id] || roomBufs.has(k)) return Promise.resolve(roomBufs.get(k) || null);
+  if (!roomJobs.has(k)) {
+    const job = (async () => {
+      const bytes = await sampleFile(ROOMS[id].file);
+      const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const buf = await new Off(1, 1, sampleRate).decodeAudioData(bytes.slice(0));
+      roomBufs.set(k, buf);
+      return buf;
+    })();
+    job.catch(() => {}).finally(() => roomJobs.delete(k));
+    roomJobs.set(k, job);
+  }
+  return roomJobs.get(k).catch(() => null);
+}
+// every real room a set of effect presets uses (plus the track "Reverb" send)
+export function roomsFor(fxIds, sendRoom = false) {
+  const set = new Set(sendRoom ? ['plate'] : []);
+  for (const id of fxIds) { const p = VOICE_FX[id]; if (p?.room) set.add(p.room); if (p?.cab) set.add(p.cab); }
+  return [...set];
+}
+export const loadRooms = (ids, sampleRate) => Promise.all(ids.map((id) => loadRoom(id, sampleRate)));
+
 const irCache = new WeakMap();
-function reverbIR(ctx, seconds = 2.4) {
+function reverbIR(ctx, seconds = 2.4, room = null) {
+  const real = room && roomBufs.get(`${ctx.sampleRate}|${room}`);
+  if (real) return real;
   const key = `${seconds}`;
   const map = irCache.get(ctx) || new Map();
   irCache.set(ctx, map);
@@ -393,34 +523,83 @@ function reverbIR(ctx, seconds = 2.4) {
   return map.get(key);
 }
 
-// Ready-made sounds for a voice (or any track). `shift` = semitones, done when the clip is prepared.
+// Ready-made sounds for a voice (or any track).
+// `shift` = semitones and `formant` = voice size (semitones), both done when the clip is prepared;
+// `room` = a real recorded space for the reverb; `cab` = a real speaker the voice plays through.
+// chorus / flange / phaser / trem (Hz) / crush (bits) are live modulation effects.
 export const VOICE_FX = {
-  clean: { name: 'Clean (no effect)' },
-  studio: { name: 'Studio vocal (start here)', hp: 90, eq: [['peaking', 3000, 3], ['highshelf', 9000, 2]], comp: true, reverb: 0.14 },
-  pop: { name: 'Bright pop', hp: 120, eq: [['highshelf', 8000, 5], ['peaking', 250, -3]], comp: true, reverb: 0.2, echo: 0.12 },
-  warm: { name: 'Warm R&B', hp: 70, eq: [['lowshelf', 220, 3], ['highshelf', 8000, -2]], comp: true, reverb: 0.22 },
-  rap: { name: 'Rap / punchy', hp: 110, eq: [['peaking', 2500, 4], ['peaking', 400, -3]], comp: true, drive: 1.4, reverb: 0.06 },
-  hall: { name: 'Big hall (reverb)', hp: 90, comp: true, reverb: 0.5, irLen: 3.5 },
-  echo: { name: 'Echo', hp: 90, comp: true, echo: 0.35, reverb: 0.1 },
-  double: { name: 'Doubled / wide', hp: 90, comp: true, double: true, reverb: 0.15 },
-  deep: { name: 'Deep voice', hp: 60, comp: true, shift: -5, reverb: 0.1 },
-  high: { name: 'High / chipmunk', hp: 120, comp: true, shift: 6, reverb: 0.1 },
-  robot: { name: 'Robot', robot: 70, comp: true, reverb: 0.12 },
-  telephone: { name: 'Telephone', hp: 450, lp: 3200, drive: 2.5, comp: true },
-  radio: { name: 'Old radio', bp: 1700, drive: 3, comp: true, reverb: 0.05 },
-  lofi: { name: 'Lo-fi', hp: 150, lp: 4000, drive: 1.8, comp: true, reverb: 0.18 },
-  stadium: { name: 'Stadium / live', hp: 100, comp: true, reverb: 0.45, irLen: 4, echo: 0.2, echoTime: 0.42 },
-  slap: { name: 'Slapback (50s)', hp: 120, comp: true, echo: 0.4, echoTime: 0.11, echoFb: 0.1 },
-  airy: { name: 'Airy / whisper', hp: 300, eq: [['highshelf', 7000, 8], ['peaking', 2500, 2]], comp: true, reverb: 0.25 },
-  grit: { name: 'Gritty / distorted', hp: 150, eq: [['peaking', 1800, 5]], drive: 5, comp: true, reverb: 0.08 },
-  megaphone: { name: 'Megaphone', hp: 700, lp: 2600, drive: 6, comp: true },
-  underwater: { name: 'Underwater', lp: 550, comp: true, double: true, reverb: 0.3 },
-  space: { name: 'Space / dreamy', hp: 120, comp: true, reverb: 0.6, irLen: 5, echo: 0.35, echoTime: 0.5, echoFb: 0.55 },
-  vintage: { name: 'Vintage soul', bp: 1500, drive: 1.6, comp: true, echo: 0.25, echoTime: 0.14, echoFb: 0.2, reverb: 0.12 },
-  demon: { name: 'Demon', hp: 50, comp: true, shift: -12, drive: 2, reverb: 0.2 },
-  alien: { name: 'Alien', robot: 140, comp: true, shift: 5, reverb: 0.2 },
-  trap: { name: 'Trap vocal (pair with Hard auto-tune)', hp: 130, eq: [['highshelf', 8000, 4], ['peaking', 3000, 3]], comp: true, double: true, echo: 0.18, echoTime: 0.3, reverb: 0.15 },
+  clean: { name: 'Clean (no effect)', group: 'Vocal sound' },
+  studio: { name: 'Studio vocal (start here)', group: 'Vocal sound', hp: 90, eq: [['peaking', 3000, 3], ['highshelf', 9000, 2]], comp: true, reverb: 0.14, room: 'plate' },
+  pop: { name: 'Bright pop', group: 'Vocal sound', hp: 120, eq: [['highshelf', 8000, 5], ['peaking', 250, -3]], comp: true, reverb: 0.2, echo: 0.12, room: 'plate' },
+  warm: { name: 'Warm R&B', group: 'Vocal sound', hp: 70, eq: [['lowshelf', 220, 3], ['highshelf', 8000, -2]], comp: true, reverb: 0.22, room: 'plate' },
+  rap: { name: 'Rap / punchy', group: 'Vocal sound', hp: 110, eq: [['peaking', 2500, 4], ['peaking', 400, -3]], comp: true, drive: 1.4, reverb: 0.08, room: 'booth' },
+  trap: { name: 'Trap vocal (pair with Hard auto-tune)', group: 'Vocal sound', hp: 130, eq: [['highshelf', 8000, 4], ['peaking', 3000, 3]], comp: true, double: true, echo: 0.18, echoTime: 0.3, reverb: 0.15, room: 'plate' },
+  drill: { name: 'Drill / grime', group: 'Vocal sound', hp: 140, eq: [['peaking', 2200, 4], ['lowshelf', 200, -3]], comp: true, drive: 1.6, double: true, echo: 0.14, echoTime: 0.18, echoFb: 0.15, reverb: 0.06, room: 'booth' },
+  gospel: { name: 'Gospel / worship', group: 'Vocal sound', hp: 80, eq: [['lowshelf', 200, 2], ['highshelf', 9000, 3]], comp: true, chorus: 0.25, reverb: 0.4, room: 'church' },
+  airy: { name: 'Airy / whisper', group: 'Vocal sound', hp: 300, eq: [['highshelf', 7000, 8], ['peaking', 2500, 2]], comp: true, reverb: 0.25, room: 'plate' },
+  double: { name: 'Doubled / wide', group: 'Vocal sound', hp: 90, comp: true, double: true, reverb: 0.15, room: 'plate' },
+  choir: { name: 'Choir / stacked', group: 'Vocal sound', hp: 110, comp: true, double: true, chorus: 0.5, reverb: 0.45, room: 'church' },
+
+  booth: { name: 'Vocal booth (dry & close)', group: 'Real rooms', hp: 90, comp: true, reverb: 0.3, room: 'booth' },
+  hall: { name: 'Concert hall', group: 'Real rooms', hp: 90, comp: true, reverb: 0.5, irLen: 3.5, room: 'hall' },
+  church: { name: 'Church', group: 'Real rooms', hp: 90, comp: true, reverb: 0.6, irLen: 4, room: 'church' },
+  chamber: { name: 'Echo chamber', group: 'Real rooms', hp: 100, comp: true, reverb: 0.5, irLen: 4, room: 'chamber' },
+  stadium: { name: 'Stadium / live', group: 'Real rooms', hp: 100, comp: true, reverb: 0.45, irLen: 4, echo: 0.2, echoTime: 0.42, room: 'church' },
+  cave: { name: 'Cave / warehouse', group: 'Real rooms', hp: 90, comp: true, reverb: 0.65, irLen: 5.5, echo: 0.2, echoTime: 0.28, room: 'warehouse' },
+  spring: { name: 'Spring reverb (vintage)', group: 'Real rooms', hp: 120, comp: true, reverb: 0.4, irLen: 4, room: 'spring' },
+  echo: { name: 'Echo', group: 'Real rooms', hp: 90, comp: true, echo: 0.35, reverb: 0.1, room: 'plate' },
+  slap: { name: 'Slapback (50s)', group: 'Real rooms', hp: 120, comp: true, echo: 0.4, echoTime: 0.11, echoFb: 0.1, reverb: 0.1, room: 'spring' },
+  space: { name: 'Space / dreamy', group: 'Real rooms', hp: 120, comp: true, reverb: 0.6, irLen: 5, echo: 0.35, echoTime: 0.5, echoFb: 0.55, room: 'space' },
+
+  deep: { name: 'Deep voice', group: 'Voice changer', hp: 60, comp: true, shift: -5, reverb: 0.1, room: 'booth' },
+  high: { name: 'Higher voice', group: 'Voice changer', hp: 120, comp: true, shift: 5, reverb: 0.1, room: 'booth' },
+  male: { name: 'Girl → boy', group: 'Voice changer', hp: 70, comp: true, shift: -5, formant: -3, reverb: 0.1, room: 'booth' },
+  female: { name: 'Boy → girl', group: 'Voice changer', hp: 120, comp: true, shift: 5, formant: 3, reverb: 0.1, room: 'booth' },
+  kid: { name: 'Kid', group: 'Voice changer', hp: 160, comp: true, shift: 6, formant: 5, reverb: 0.08, room: 'booth' },
+  chipmunk: { name: 'Chipmunk', group: 'Voice changer', hp: 200, comp: true, shift: 9, formant: 8, reverb: 0.06 },
+  helium: { name: 'Helium', group: 'Voice changer', hp: 200, comp: true, shift: 2, formant: 7, reverb: 0.06 },
+  giant: { name: 'Giant', group: 'Voice changer', hp: 40, comp: true, shift: -8, formant: -6, reverb: 0.35, room: 'warehouse' },
+  monster: { name: 'Monster', group: 'Voice changer', hp: 40, comp: true, shift: -10, formant: -7, drive: 2.5, reverb: 0.25, room: 'warehouse' },
+  demon: { name: 'Demon', group: 'Voice changer', hp: 50, comp: true, shift: -12, drive: 2, reverb: 0.2, room: 'chamber' },
+  villain: { name: 'Villain mask', group: 'Voice changer', hp: 80, lp: 3600, comp: true, shift: -4, formant: -2, drive: 1.8, reverb: 0.12, room: 'booth' },
+  ghost: { name: 'Ghost', group: 'Voice changer', hp: 400, comp: true, shift: 2, flange: 0.5, reverb: 0.7, irLen: 5, echo: 0.3, echoTime: 0.45, echoFb: 0.5, room: 'warehouse' },
+  robot: { name: 'Robot', group: 'Voice changer', robot: 70, comp: true, reverb: 0.12, room: 'plate' },
+  alien: { name: 'Alien', group: 'Voice changer', robot: 140, comp: true, shift: 5, formant: 4, phaser: 0.6, reverb: 0.2, room: 'space' },
+  synthvoice: { name: 'Synth voice (vocoder style)', group: 'Voice changer', robot: 110, hp: 150, comp: true, chorus: 0.6, reverb: 0.2, room: 'plate' },
+  game: { name: '8-bit video game', group: 'Voice changer', hp: 200, lp: 6000, crush: 4, comp: true, shift: 3 },
+
+  telephone: { name: 'Telephone', group: 'Old & weird', hp: 300, cab: 'phone', drive: 2, comp: true },
+  walkie: { name: 'Walkie-talkie', group: 'Old & weird', hp: 700, lp: 2400, cab: 'phone', drive: 6, crush: 6, comp: true },
+  radio: { name: 'Old radio', group: 'Old & weird', bp: 1700, drive: 3, comp: true, reverb: 0.05, room: 'booth' },
+  megaphone: { name: 'Megaphone', group: 'Old & weird', hp: 700, lp: 2600, cab: 'phone', drive: 6, comp: true },
+  lofi: { name: 'Lo-fi', group: 'Old & weird', hp: 150, lp: 4000, drive: 1.8, crush: 10, comp: true, reverb: 0.18, room: 'spring' },
+  vintage: { name: 'Vintage soul', group: 'Old & weird', bp: 1500, drive: 1.6, comp: true, echo: 0.25, echoTime: 0.14, echoFb: 0.2, reverb: 0.15, room: 'spring' },
+  grit: { name: 'Gritty / distorted', group: 'Old & weird', hp: 150, eq: [['peaking', 1800, 5]], drive: 5, comp: true, reverb: 0.08, room: 'booth' },
+  underwater: { name: 'Underwater', group: 'Old & weird', lp: 550, comp: true, double: true, chorus: 0.6, reverb: 0.3, room: 'chamber' },
+  jet: { name: 'Jet (flanger)', group: 'Old & weird', hp: 100, comp: true, flange: 0.8, reverb: 0.12, room: 'plate' },
+  phaser: { name: 'Phaser (swirl)', group: 'Old & weird', hp: 100, comp: true, phaser: 0.8, reverb: 0.12, room: 'plate' },
+  chorus: { name: 'Chorus (shimmer)', group: 'Old & weird', hp: 100, comp: true, chorus: 0.8, reverb: 0.15, room: 'plate' },
+  wobble: { name: 'Wobble (tremolo)', group: 'Old & weird', hp: 100, comp: true, trem: 6, reverb: 0.15, room: 'plate' },
 };
+
+const lfo = (ctx, rate, depth, param) => {
+  const o = ctx.createOscillator();
+  o.frequency.value = rate;
+  const g = ctx.createGain();
+  g.gain.value = depth;
+  o.connect(g).connect(param);
+  o.start();
+  return o;
+};
+function crusher(ctx, bits) {
+  const s = ctx.createWaveShaper();
+  const n = 4096;
+  const steps = 2 ** bits;
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) { const x = (i / (n - 1)) * 2 - 1; curve[i] = Math.round(x * steps) / steps; }
+  s.curve = curve;
+  return s;
+}
 
 export function voiceChain(ctx, id) {
   const p = VOICE_FX[id] || VOICE_FX.clean;
@@ -433,6 +612,15 @@ export function voiceChain(ctx, id) {
   if (p.lp) add(filt(ctx, 'lowpass', p.lp));
   for (const [type, freq, gain] of p.eq || []) { const f = filt(ctx, type, freq, 0.8); f.gain.value = gain; add(f); }
   if (p.drive) add(shaper(ctx, p.drive));
+  if (p.cab) { // through a real speaker (recorded response)
+    const cab = ctx.createConvolver();
+    cab.buffer = reverbIR(ctx, 0.05, p.cab);
+    if (!roomBufs.has(`${ctx.sampleRate}|${p.cab}`)) { const bp = filt(ctx, 'bandpass', 1500, 1); add(bp); } else add(cab);
+    const lift = ctx.createGain();
+    lift.gain.value = 1.4;
+    add(lift);
+  }
+  if (p.crush) add(crusher(ctx, p.crush));
   if (p.robot) {
     const rm = ctx.createGain();
     rm.gain.value = 0;
@@ -451,6 +639,12 @@ export function voiceChain(ctx, id) {
     node.connect(mix);
     node = mix;
   }
+  if (p.trem) { // volume wobble
+    const g = ctx.createGain();
+    g.gain.value = 0.65;
+    lfo(ctx, p.trem, 0.35, g.gain);
+    add(g);
+  }
   if (p.comp) {
     const c = ctx.createDynamicsCompressor();
     c.threshold.value = -22; c.ratio.value = 4; c.attack.value = 0.005; c.release.value = 0.15;
@@ -464,18 +658,51 @@ export function voiceChain(ctx, id) {
     for (const [ms, pan] of [[17, -0.7], [26, 0.7]]) {
       const d = ctx.createDelay(0.1);
       d.delayTime.value = ms / 1000;
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 0.3 + ms / 100;
-      const depth = ctx.createGain();
-      depth.gain.value = 0.002;
-      lfo.connect(depth).connect(d.delayTime);
-      lfo.start();
+      lfo(ctx, 0.3 + ms / 100, 0.002, d.delayTime);
       const pn = ctx.createStereoPanner();
       pn.pan.value = pan;
       const g = ctx.createGain();
       g.gain.value = 0.55;
       node.connect(d).connect(g).connect(pn).connect(output);
     }
+  }
+  if (p.chorus) { // three slowly drifting copies, spread left/right
+    for (const [ms, rate, pan] of [[21, 0.7, -0.8], [27, 1.1, 0.8], [33, 0.45, 0]]) {
+      const d = ctx.createDelay(0.1);
+      d.delayTime.value = ms / 1000;
+      lfo(ctx, rate, 0.0035, d.delayTime);
+      const pn = ctx.createStereoPanner();
+      pn.pan.value = pan;
+      const g = ctx.createGain();
+      g.gain.value = 0.45 * p.chorus;
+      node.connect(d).connect(g).connect(pn).connect(output);
+    }
+  }
+  if (p.flange) { // short swept delay with feedback: the "jet" sound
+    const d = ctx.createDelay(0.05);
+    d.delayTime.value = 0.004;
+    lfo(ctx, 0.22, 0.003, d.delayTime);
+    const fb = ctx.createGain();
+    fb.gain.value = 0.7;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.75 * p.flange;
+    node.connect(d).connect(fb).connect(d);
+    d.connect(wet).connect(output);
+  }
+  if (p.phaser) { // swept all-pass filters: the "swirl" sound
+    let n = node;
+    for (let i = 0; i < 4; i += 1) {
+      const ap = ctx.createBiquadFilter();
+      ap.type = 'allpass';
+      ap.frequency.value = 900;
+      ap.Q.value = 0.6;
+      lfo(ctx, 0.35, 700, ap.frequency);
+      n.connect(ap);
+      n = ap;
+    }
+    const wet = ctx.createGain();
+    wet.gain.value = 0.8 * p.phaser;
+    n.connect(wet).connect(output);
   }
   if (p.echo) {
     const d = ctx.createDelay(2);
@@ -490,7 +717,7 @@ export function voiceChain(ctx, id) {
   }
   if (p.reverb) {
     const conv = ctx.createConvolver();
-    conv.buffer = reverbIR(ctx, p.irLen || 2.2);
+    conv.buffer = reverbIR(ctx, p.irLen || 2.2, p.room);
     const wet = ctx.createGain();
     wet.gain.value = p.reverb;
     node.connect(conv).connect(wet).connect(output);
@@ -504,7 +731,7 @@ export function sends(ctx, rev = 0, echo = 0, bpm = 90) {
   const output = ctx.createGain();
   if (rev > 0) {
     const conv = ctx.createConvolver();
-    conv.buffer = reverbIR(ctx, 2.8);
+    conv.buffer = reverbIR(ctx, 2.8, 'plate');
     const wet = ctx.createGain();
     wet.gain.value = rev * 0.8;
     input.connect(conv).connect(wet).connect(output);
@@ -599,16 +826,48 @@ async function pitchTrack(data, sr, onProgress) {
 }
 
 // Auto-tune styles: how strongly and how fast notes are pulled to the key.
+// amount 0..1 · speed = seconds to reach the note (0 = instant, the robotic sound)
+// notes: 'key' (default) | 'penta' (5 safest notes of the key) | 'chromatic' (any note, no key needed)
+// keep = leave notes this close (semitones) alone · vib = [rate Hz, depth semitones] added vibrato
+// shift = semitones moved after tuning (octave tricks)
 export const TUNE_STYLES = {
-  off: { name: 'Off' },
-  natural: { name: 'Natural (subtle)', amount: 0.7, speed: 0.09 },
-  strong: { name: 'Strong (pop)', amount: 1, speed: 0.03 },
-  robotic: { name: 'Hard / robotic (rap & trap)', amount: 1, speed: 0 },
+  off: { name: 'Off', group: 'Classic' },
+  gentle: { name: 'Gentle (just a touch)', group: 'Classic', amount: 0.5, speed: 0.15, keep: 0.25 },
+  natural: { name: 'Natural (subtle)', group: 'Classic', amount: 0.7, speed: 0.09 },
+  ballad: { name: 'Ballad (keeps your vibrato)', group: 'Classic', amount: 0.9, speed: 0.12, keep: 0.15 },
+  rnb: { name: 'R&B smooth', group: 'Classic', amount: 1, speed: 0.06 },
+  strong: { name: 'Strong (pop)', group: 'Classic', amount: 1, speed: 0.03 },
+  robotic: { name: 'Hard / robotic (rap & trap)', group: 'Effect', amount: 1, speed: 0 },
+  penta: { name: 'Melodic rap (hard, 5 safe notes)', group: 'Effect', amount: 1, speed: 0, notes: 'penta' },
+  chromatic: { name: 'Chromatic (any key)', group: 'Effect', amount: 1, speed: 0.02, notes: 'chromatic' },
+  glide: { name: 'Glide (slow slides between notes)', group: 'Effect', amount: 1, speed: 0.25 },
+  warble: { name: 'Warble (hard + wobble)', group: 'Effect', amount: 1, speed: 0, vib: [6.5, 0.35] },
+  vibrato: { name: 'Singer vibrato (adds vibrato)', group: 'Effect', amount: 1, speed: 0.05, vib: [5.5, 0.25] },
+  octdown: { name: 'Hard + octave down', group: 'Effect', amount: 1, speed: 0, shift: -12 },
+  octup: { name: 'Hard + octave up', group: 'Effect', amount: 1, speed: 0, shift: 12 },
 };
+const PENTA = { minor: [0, 3, 5, 7, 10], major: [0, 2, 4, 7, 9] };
+// the notes (0-11, from the key) a style may land on
+export function tuneSteps(style, scale) {
+  const n = (TUNE_STYLES[style] || {}).notes;
+  if (n === 'chromatic') return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  if (n === 'penta') return PENTA[scale] || PENTA.minor;
+  return SCALES[scale] || SCALES.minor;
+}
+function snapSteps(m, key, steps) {
+  let best = Math.round(m);
+  let dist = Infinity;
+  for (let n = Math.floor(m) - 3; n <= Math.ceil(m) + 3; n += 1) {
+    if (steps.includes((((n - key) % 12) + 12) % 12) && Math.abs(n - m) < dist) { best = n; dist = Math.abs(n - m); }
+  }
+  return best;
+}
 
 // Pitch-corrects (and/or shifts) a recording, keeping its length and timing.
 // Uses TD-PSOLA: short sound grains, one per voice cycle, are re-spaced to the new pitch.
-export async function processVoice(buffer, { key = 9, scale = 'minor', style = 'off', shift = 0, onProgress } = {}) {
+// `formant` (semitones) squeezes/stretches each grain, which changes how big the
+// voice sounds (child ↔ giant) separately from the note.
+export async function processVoice(buffer, { key = 9, scale = 'minor', style = 'off', shift = 0, formant = 0, onProgress } = {}) {
   const sr = buffer.sampleRate;
   const len = buffer.length;
   const x = new Float32Array(len);
@@ -618,20 +877,24 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
   }
   const cfg = TUNE_STYLES[style] || TUNE_STYLES.off;
   const amount = cfg.amount || 0;
+  const steps = tuneSteps(style, scale);
+  const total = shift + (cfg.shift || 0);
   const { f0, hop, offset } = await pitchTrack(x, sr, onProgress);
   const frames = f0.length;
   const semis = new Float32Array(frames);
   const alpha = cfg.speed ? 1 - Math.exp(-(hop / sr) / cfg.speed) : 1;
-  let cur = shift;
+  let cur = total;
   for (let f = 0; f < frames; f += 1) {
     if (f0[f] > 0) {
-      const m = ftom(f0[f]);
-      const target = amount ? snapToScale(m + shift, key, scale) : m + shift;
-      const want = shift + amount * (target - (m + shift));
+      const m = ftom(f0[f]) + shift;
+      let fix = amount ? snapSteps(m, key, steps) - m : 0;
+      if (cfg.keep && Math.abs(fix) < cfg.keep) fix = 0;
+      const want = total + amount * fix;
       cur += alpha * (want - cur);
-    } else cur = shift;
-    semis[f] = cur;
+      semis[f] = cur + (cfg.vib ? cfg.vib[1] * Math.sin(2 * Math.PI * cfg.vib[0] * ((f * hop) / sr)) : 0);
+    } else { cur = total; semis[f] = cur; }
   }
+  const fr2 = 2 ** (formant / 12); // grain read speed: > 1 = smaller voice
   const frameAt = (s) => Math.min(frames - 1, Math.max(0, Math.round((s - offset) / hop)));
   const UNV = Math.round(sr * 0.006);
 
@@ -660,14 +923,18 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
     while (mi < marks.length - 1 && Math.abs(marks[mi + 1].pos - ts) <= Math.abs(marks[mi].pos - ts)) mi += 1;
     const mk = marks[mi];
     const L = Math.max(8, Math.round(mk.P));
+    const Lo = Math.max(8, Math.round(L / fr2)); // output grain half-length
     const Pout = (voiced ? sr / f0[fr] : UNV) / ratio;
-    const gain = Math.min(2, Pout / L);
-    const base = Math.round(ts) - L;
-    for (let k = 0; k < 2 * L; k += 1) {
-      const src = mk.pos - L + k;
+    const gain = Math.min(2, Pout / Lo);
+    const base = Math.round(ts) - Lo;
+    for (let k = 0; k < 2 * Lo; k += 1) {
       const dst = base + k;
-      if (src < 0 || src >= len || dst < 0 || dst >= len) continue;
-      y[dst] += x[src] * (0.5 - 0.5 * Math.cos((Math.PI * k) / L)) * gain;
+      if (dst < 0 || dst >= len) continue;
+      const sp = mk.pos + (k - Lo) * fr2;
+      const i0 = Math.floor(sp);
+      if (i0 < 0 || i0 + 1 >= len) continue;
+      const v = x[i0] + (x[i0 + 1] - x[i0]) * (sp - i0);
+      y[dst] += v * (0.5 - 0.5 * Math.cos((Math.PI * k) / Lo)) * gain;
     }
     ts += Math.max(8, Pout);
     count += 1;
@@ -766,7 +1033,7 @@ export function loadLiveTune(ctx) {
 }
 export const liveTuneSettings = (style, key, scale) => {
   const s = TUNE_STYLES[style] || TUNE_STYLES.off;
-  return { key, scale, amount: s.amount || 0, speed: s.speed || 0, on: style !== 'off' };
+  return { key, scale, steps: tuneSteps(style, scale), amount: s.amount || 0, speed: s.speed || 0, keep: s.keep || 0, vib: s.vib || null, shift: s.shift || 0, on: style !== 'off' };
 };
 export async function recorderNode(ctx) {
   if (!workletReady.has(ctx)) {
@@ -805,6 +1072,227 @@ function fft(re, im) {
       }
     }
   }
+}
+
+// ------------------------------------------------ voice → beat / melody
+// Beatbox into the mic ("boom", "ka", "ts") and get a drum pattern; hum or sing
+// and get a melody in the song key. Works on a recording (AudioBuffer).
+const monoOf = (buffer) => {
+  const x = new Float32Array(buffer.length);
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) { const d = buffer.getChannelData(c); for (let i = 0; i < x.length; i += 1) x[i] += d[i] / buffer.numberOfChannels; }
+  return x;
+};
+// a narrow band-stop filter (removes one pitch, e.g. the click track leaking into the mic)
+function notch(x, sr, hz, q = 8) {
+  const w = (2 * Math.PI * hz) / sr;
+  const al = Math.sin(w) / (2 * q);
+  const a0 = 1 + al;
+  const b0 = 1 / a0; const b1 = (-2 * Math.cos(w)) / a0; const b2 = 1 / a0; const a1 = (-2 * Math.cos(w)) / a0; const a2 = (1 - al) / a0;
+  let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
+  for (let i = 0; i < x.length; i += 1) {
+    const y = b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = y; x[i] = y;
+  }
+}
+export const CLICK_HZ = [1100, 1760]; // the Voice → beat click (beat, bar)
+// moments where a new sound starts (spectral flux), with how strong each one is.
+// notchHz: pitches to remove first (the click track, if it was heard through speakers)
+export function findHits(buffer, { notchHz = [] } = {}) {
+  const sr = buffer.sampleRate;
+  const x = monoOf(buffer);
+  for (const hz of notchHz) { notch(x, sr, hz); notch(x, sr, hz); }
+  const N = 1024;
+  const hop = 256;
+  const frames = Math.max(0, Math.floor((x.length - N) / hop));
+  const win = new Float32Array(N).map((_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+  let prev = new Float32Array(N / 2);
+  const flux = new Float32Array(frames);
+  const lowFlux = new Float32Array(frames); // a soft "boom" only moves a few bass bins
+  const lowTop = Math.max(2, Math.round((250 * N) / sr));
+  const rms = new Float32Array(frames);
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
+  for (let f = 0; f < frames; f += 1) {
+    let e = 0;
+    for (let i = 0; i < N; i += 1) { const v = x[f * hop + i]; re[i] = v * win[i]; im[i] = 0; e += v * v; }
+    rms[f] = Math.sqrt(e / N);
+    fft(re, im);
+    const mag = new Float32Array(N / 2);
+    let s = 0;
+    for (let k = 1; k < N / 2; k += 1) { mag[k] = Math.log1p(100 * Math.hypot(re[k], im[k])); const d = mag[k] - prev[k]; if (d > 0) { s += d; if (k <= lowTop) lowFlux[f] += d; } }
+    flux[f] = s;
+    prev = mag;
+  }
+  const loud = Math.max(...rms, 1e-6);
+  // onset strength: all bands + the bass band on its own scale, so kicks count as much as "ts"
+  const bmax = Math.max(...flux, 1e-6);
+  const lmax = Math.max(...lowFlux, 1e-6);
+  for (let f = 0; f < frames; f += 1) flux[f] = flux[f] / bmax + lowFlux[f] / lmax;
+  const fmax = Math.max(...flux, 1e-6);
+  const hits = [];
+  const gap = Math.round((0.07 * sr) / hop);
+  for (let f = 3; f < frames - 3; f += 1) {
+    if (rms[Math.min(frames - 1, f + 2)] < Math.max(loud * 0.06, 0.004)) continue; // too quiet: breath / room noise
+    let isPeak = true;
+    for (let k = -3; k <= 3 && isPeak; k += 1) if (k && flux[f + k] > flux[f]) isPeak = false;
+    if (!isPeak) continue;
+    const lo = Math.max(0, f - 12);
+    const near = [...flux.subarray(lo, Math.min(frames, f + 12))].sort((a, b) => a - b);
+    const th = near[Math.floor(near.length / 2)] * 1.4 + fmax * 0.08;
+    if (flux[f] < th) continue;
+    if (hits.length && f - hits[hits.length - 1].f < gap) { if (flux[f] > hits[hits.length - 1].flux) hits.pop(); else continue; }
+    hits.push({ f, flux: flux[f], t: (f * hop + N / 2) / sr });
+  }
+  // what kind of drum each hit sounds like: low = kick, bright = hi-hat, in between = snare
+  const M = 2048;
+  const r2 = new Float32Array(M);
+  const i2 = new Float32Array(M);
+  const bin = (hz) => Math.round((hz * M) / sr);
+  for (const hit of hits) {
+    const start = Math.max(0, Math.round(hit.t * sr) - Math.round(sr * 0.01));
+    for (let i = 0; i < M; i += 1) { r2[i] = (x[start + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / M)); i2[i] = 0; }
+    fft(r2, i2);
+    let low = 0; let mid = 0; let high = 0; let tot = 0; let cen = 0;
+    for (let k = bin(30); k < Math.min(M / 2, bin(14000)); k += 1) {
+      const p = r2[k] * r2[k] + i2[k] * i2[k];
+      const hz = (k * sr) / M;
+      if (hz < 180) low += p; else if (hz < 4000) mid += p; else high += p;
+      tot += p; cen += p * hz;
+    }
+    cen /= tot || 1;
+    hit.cen = Math.max(50, cen);
+    hit.low = low / (tot || 1);
+    hit.high = high / (tot || 1);
+    // how long it rings (open hat vs closed)
+    hit.ring = rms[Math.min(frames - 1, hit.f + Math.round((0.15 * sr) / hop))] / (rms[Math.min(frames - 1, hit.f + 1)] || 1);
+    hit.strength = hit.flux / fmax;
+  }
+  classifyHits(hits);
+  return hits;
+}
+// what a single sound is, by fixed rules (used when the hits don't form clear groups)
+// (beatboxed snares “ka”/“pf” sit around 1.5–4.5 kHz, hi-hats “ts” around 6–10 kHz)
+const kindOf = (cen, low, high) => (low > 0.4 || cen < 450 ? 'kick' : high > 0.6 || cen > 6000 ? 'hat' : 'snare');
+// Laptop and phone mics hear little bass, so "boom" can look like a snare by fixed rules.
+// So: sort the hits into up to 3 groups by brightness (k-means on log pitch-centre);
+// darkest group = kick, brightest = hi-hat, middle = snare. Groups less than ~0.6 octave
+// apart are the same sound, and get their name from the fixed rules.
+function classifyHits(hits) {
+  if (!hits.length) return;
+  const v = hits.map((x) => Math.log2(x.cen));
+  const sorted = [...v].sort((a, b) => a - b);
+  let c = [sorted[0], sorted[Math.floor(sorted.length / 2)], sorted[sorted.length - 1]];
+  const who = new Array(v.length).fill(0);
+  for (let it = 0; it < 30; it += 1) {
+    v.forEach((x, i) => { let b = 0; for (let k = 1; k < 3; k += 1) if (Math.abs(x - c[k]) < Math.abs(x - c[b])) b = k; who[i] = b; });
+    c = c.map((old, k) => { const m = v.filter((_, i) => who[i] === k); return m.length ? m.reduce((a, b) => a + b, 0) / m.length : old; });
+  }
+  // clusters in brightness order, merging ones that are too close to be different sounds
+  const order = [0, 1, 2].filter((k) => who.includes(k)).sort((a, b) => c[a] - c[b]);
+  const groups = [];
+  for (const k of order) {
+    const g = groups[groups.length - 1];
+    if (g && c[k] - g.top < 0.6) { g.ks.push(k); g.top = c[k]; } else groups.push({ ks: [k], top: c[k] });
+  }
+  const members = (g) => hits.filter((_, i) => g.ks.includes(who[i]));
+  const avg = (list, key) => list.reduce((a, x) => a + x[key], 0) / list.length;
+  const ruled = (g) => { const m = members(g); return kindOf(2 ** avg(m.map((x) => ({ l: Math.log2(x.cen) })), 'l'), avg(m, 'low'), avg(m, 'high')); };
+  let names;
+  if (groups.length === 3) names = ['kick', 'snare', 'hat'];
+  else if (groups.length === 2) {
+    // two sounds: the darker one is a kick unless it is clearly bright ("ka" ~2 kHz),
+    // the brighter one is a hi-hat unless it is clearly not ("ka" next to "boom")
+    const st = groups.map((g) => { const m = members(g); return { cen: 2 ** avg(m.map((x) => ({ l: Math.log2(x.cen) })), 'l'), low: avg(m, 'low'), high: avg(m, 'high') }; });
+    const dark = st[0].cen < 1100 || st[0].low > 0.25 ? 'kick' : 'snare';
+    let bright = st[1].cen > 6000 || st[1].high > 0.6 ? 'hat' : 'snare';
+    if (dark === 'snare' && bright === 'snare') bright = 'hat';
+    names = [dark, bright];
+  } else names = [ruled(groups[0])];
+  groups.forEach((g, gi) => { for (const x of members(g)) x.kind = names[gi]; });
+  for (const x of hits) if (x.kind === 'hat' && x.ring > 0.35) x.kind = 'open';
+}
+// tempo that makes the hits line up best on an 8th-note grid (prefers 70–150 BPM, near `hint`)
+export function guessTempo(times, hint = 90) {
+  if (times.length < 4) return hint;
+  let best = hint;
+  let bestScore = Infinity;
+  for (let b = 60; b <= 170; b += 0.5) {
+    const e8 = 30 / b;
+    let err = 0;
+    for (const t of times) { const ph = ((t - times[0]) / e8) % 1; err += Math.min(ph, 1 - ph); }
+    const score = err / times.length + 0.04 * Math.abs(Math.log2(b / hint)) + (b < 70 || b > 150 ? 0.05 : 0);
+    if (score < bestScore) { bestScore = score; best = b; }
+  }
+  return Math.round(best);
+}
+// hits → Beat maker pattern. `origin` = time of beat 1 (null: the first hit)
+export function voiceToBeat(buffer, { bpm, origin = null, add808 = true, clicked = false } = {}) {
+  const hits = findHits(buffer, { notchHz: clicked ? CLICK_HZ : [] });
+  if (!hits.length) return null;
+  const tempo = bpm || guessTempo(hits.map((x) => x.t));
+  const six = 60 / tempo / 4;
+  const t0 = origin ?? hits[0].t;
+  const steps = hits.map((x) => ({ ...x, s: Math.round((x.t - t0) / six) })).filter((x) => x.s >= 0);
+  const bars = Math.max(1, Math.min(8, Math.ceil((Math.max(...steps.map((x) => x.s), 0) + 1) / 16)));
+  const total = bars * 16;
+  const row = () => Array(total).fill(0);
+  const rows = { kick: row(), snare: row(), hat: row(), open: row(), bass: row() };
+  const placed = steps.filter((x) => x.s < total);
+  for (const x of placed) {
+    rows[x.kind][x.s] = x.strength > 0.45 ? 1 : 0.55;
+    if (x.kind === 'kick' && add808) rows.bass[x.s] = 1;
+  }
+  // Beat maker rows: Kick, Snare, Clap, Hi-hat, Open hat, 808, Rim, Shaker (ROW_PADS)
+  return {
+    bpm: Math.round(tempo), bars, found: placed.length, cut: steps.length - placed.length,
+    counts: { kick: placed.filter((x) => x.kind === 'kick').length, snare: placed.filter((x) => x.kind === 'snare').length, hat: placed.filter((x) => x.kind === 'hat' || x.kind === 'open').length },
+    rows: [rows.kick, rows.snare, row(), rows.hat, rows.open, rows.bass, row(), row()],
+  };
+}
+// humming / singing → melody rows (bottom row = home note of the key, 15 rows = 2 octaves)
+export async function voiceToMelody(buffer, { bpm, key, scale, origin = null, rows = 15 } = {}) {
+  const sr = buffer.sampleRate;
+  const { f0, hop, offset } = await pitchTrack(monoOf(buffer), sr);
+  const steps = SCALES[scale] || SCALES.minor;
+  // notes: runs of frames that stay on one note of the key
+  const notes = [];
+  let cur = null;
+  let unv = 0;
+  for (let f = 0; f < f0.length; f += 1) {
+    const t = (offset + f * hop) / sr;
+    if (!(f0[f] > 0)) { unv += 1; if (cur && unv > 3) { notes.push(cur); cur = null; } continue; }
+    unv = 0;
+    const m = snapSteps(ftom(f0[f]), key, steps);
+    if (cur && cur.m === m) { cur.end = t; continue; }
+    if (cur && cur.pending === m) { cur.hold += 1; if (cur.hold >= 4) { notes.push(cur); cur = { m, start: t, end: t, hold: 0 }; } continue; }
+    if (cur) { cur.pending = m; cur.hold = 1; continue; }
+    cur = { m, start: t, end: t, hold: 0 };
+  }
+  if (cur) notes.push(cur);
+  const good = notes.filter((n) => n.end - n.start >= 0.08);
+  if (!good.length) return null;
+  const tempo = bpm || guessTempo(good.map((n) => n.start));
+  const six = 60 / tempo / 4;
+  const t0 = origin ?? good[0].start;
+  // move the whole tune by octaves so it sits in the middle of the grid
+  const rowNote = (r) => 48 + key + steps[r % 7] + 12 * Math.floor(r / 7);
+  const med = [...good].map((n) => n.m).sort((a, b) => a - b)[Math.floor(good.length / 2)];
+  const oct = 12 * Math.round((rowNote(7) - med) / 12);
+  const lastStep = Math.max(...good.map((n) => Math.round((n.end - t0) / six)));
+  const bars = Math.max(1, Math.min(8, Math.ceil((lastStep + 1) / 16)));
+  const out = Array.from({ length: rows }, () => Array(bars * 16).fill(0));
+  let placed = 0;
+  for (const n of good) {
+    const m = n.m + oct;
+    let r = -1;
+    for (let k = 0; k < rows; k += 1) if (rowNote(k) === m) r = k;
+    if (r < 0) continue; // outside the 2 octaves
+    const a = Math.max(0, Math.round((n.start - t0) / six));
+    const b = Math.min(bars * 16, Math.max(a + 1, Math.round((n.end - t0) / six)));
+    for (let s = a; s < b; s += 1) { for (const rr of out) rr[s] = 0; out[r][s] = 1; }
+    placed += 1;
+  }
+  return { bpm: Math.round(tempo), bars, rows: out, found: placed };
 }
 
 const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
@@ -922,6 +1410,29 @@ export function cleanVoice(buffer) {
   return buffer;
 }
 
+// Waveform summary for drawing, like a DAW: for each channel (max 2) the lowest
+// and highest sample and the RMS (body) of every 1/perSec of a second — real
+// levels, not stretched, so you can see quiet takes and clipping.
+export function wavePeaks(buffer, perSec = 400) {
+  const n = Math.max(1, Math.ceil(buffer.duration * perSec));
+  const block = buffer.length / n;
+  const ch = [];
+  for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c += 1) {
+    const d = buffer.getChannelData(c);
+    const min = new Float32Array(n);
+    const max = new Float32Array(n);
+    const rms = new Float32Array(n);
+    for (let b = 0; b < n; b += 1) {
+      let lo = 0; let hi = 0; let sq = 0; let cnt = 0;
+      const end = Math.min(d.length, Math.floor((b + 1) * block));
+      for (let i = Math.floor(b * block); i < end; i += 1) { const v = d[i]; if (v < lo) lo = v; if (v > hi) hi = v; sq += v * v; cnt += 1; }
+      min[b] = lo; max[b] = hi; rms[b] = cnt ? Math.sqrt(sq / cnt) : 0;
+    }
+    ch.push({ min, max, rms });
+  }
+  return { perSec, ch };
+}
+
 // Loudness bars for drawing a waveform (about `perSec` bars per second).
 export function peaksOf(buffer, perSec = 100) {
   const d = buffer.getChannelData(0);
@@ -944,6 +1455,7 @@ export function peaksOf(buffer, perSec = 100) {
 // Free FluidR3 General MIDI samples (CC BY 3.0, via the midi-js-soundfonts project),
 // pinned to one version. Each instrument is ~1–2 MB, downloaded once and kept in this browser.
 const SF_BASE = 'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@044fab8e1456bfafc5776e86dfd6bb8697149aef/FluidR3_GM/';
+const SF_RAW = 'https://raw.githubusercontent.com/gleitz/midi-js-soundfonts/044fab8e1456bfafc5776e86dfd6bb8697149aef/FluidR3_GM/';
 export const SAMPLED = {
   grand: { name: 'Grand piano', file: 'acoustic_grand_piano', group: 'Keys', release: 0.35 },
   bright: { name: 'Bright piano', file: 'bright_acoustic_piano', group: 'Keys', release: 0.3 },
@@ -973,6 +1485,18 @@ export const SAMPLED = {
   warmpad: { name: 'Warm pad', file: 'pad_2_warm', group: 'Synth', release: 1 },
   lead: { name: 'Saw lead', file: 'lead_2_sawtooth', group: 'Synth', release: 0.2 },
 };
+// every other real instrument in the same free FluidR3 set, downloaded only when picked
+const MORE_SAMPLED = {
+  Keys: [['electric_grand_piano', 'Electric grand piano'], ['honkytonk_piano', 'Honky-tonk piano'], ['electric_piano_2', 'Electric piano (FM)'], ['harpsichord', 'Harpsichord'], ['clavinet', 'Clavinet (funk)'], ['celesta', 'Celesta'], ['music_box', 'Music box'], ['percussive_organ', 'Percussive organ'], ['rock_organ', 'Rock organ'], ['church_organ', 'Church organ'], ['reed_organ', 'Reed organ'], ['accordion', 'Accordion'], ['tango_accordion', 'Tango accordion'], ['harmonica', 'Harmonica']],
+  'Guitar & bass': [['electric_guitar_muted', 'Electric guitar (muted)'], ['guitar_harmonics', 'Guitar harmonics'], ['acoustic_bass', 'Upright bass'], ['electric_bass_pick', 'Bass guitar (pick)'], ['fretless_bass', 'Fretless bass'], ['slap_bass_1', 'Slap bass'], ['slap_bass_2', 'Slap bass 2'], ['synth_bass_2', 'Synth bass 2'], ['banjo', 'Banjo']],
+  Orchestra: [['viola', 'Viola'], ['contrabass', 'Double bass'], ['tremolo_strings', 'Tremolo strings'], ['pizzicato_strings', 'Pizzicato strings'], ['string_ensemble_2', 'Slow strings'], ['synth_strings_1', 'Synth strings'], ['synth_strings_2', 'Synth strings 2'], ['timpani', 'Timpani'], ['voice_oohs', 'Choir “ooh”'], ['synth_choir', 'Synth choir'], ['orchestra_hit', 'Orchestra hit']],
+  'Brass & wind': [['trombone', 'Trombone'], ['tuba', 'Tuba'], ['muted_trumpet', 'Muted trumpet'], ['french_horn', 'French horn'], ['synth_brass_1', 'Synth brass'], ['synth_brass_2', 'Synth brass 2'], ['soprano_sax', 'Soprano sax'], ['tenor_sax', 'Tenor sax'], ['baritone_sax', 'Baritone sax'], ['oboe', 'Oboe'], ['english_horn', 'English horn'], ['bassoon', 'Bassoon'], ['clarinet', 'Clarinet'], ['piccolo', 'Piccolo'], ['recorder', 'Recorder'], ['pan_flute', 'Pan flute'], ['blown_bottle', 'Blown bottle'], ['shakuhachi', 'Shakuhachi'], ['whistle', 'Whistle'], ['ocarina', 'Ocarina']],
+  'Mallets & world': [['glockenspiel', 'Glockenspiel'], ['xylophone', 'Xylophone'], ['tubular_bells', 'Tubular bells'], ['dulcimer', 'Dulcimer'], ['sitar', 'Sitar'], ['shamisen', 'Shamisen'], ['koto', 'Koto'], ['bagpipe', 'Bagpipe'], ['fiddle', 'Fiddle'], ['shanai', 'Shehnai'], ['tinkle_bell', 'Tinkle bell'], ['agogo', 'Agogo'], ['steel_drums', 'Steel drums'], ['woodblock', 'Woodblock'], ['taiko_drum', 'Taiko drum'], ['melodic_tom', 'Melodic tom'], ['synth_drum', 'Synth drum']],
+  Synth: [['lead_1_square', 'Square lead'], ['lead_3_calliope', 'Calliope lead'], ['lead_4_chiff', 'Chiff lead'], ['lead_5_charang', 'Charang lead'], ['lead_6_voice', 'Voice lead'], ['lead_7_fifths', 'Fifths lead'], ['lead_8_bass__lead', 'Bass + lead'], ['pad_1_new_age', 'New age pad'], ['pad_3_polysynth', 'Polysynth pad'], ['pad_4_choir', 'Choir pad'], ['pad_5_bowed', 'Bowed pad'], ['pad_6_metallic', 'Metallic pad'], ['pad_7_halo', 'Halo pad'], ['pad_8_sweep', 'Sweep pad'], ['fx_1_rain', 'Rain'], ['fx_2_soundtrack', 'Soundtrack'], ['fx_3_crystal', 'Crystal'], ['fx_4_atmosphere', 'Atmosphere'], ['fx_5_brightness', 'Brightness'], ['fx_6_goblins', 'Goblins'], ['fx_7_echoes', 'Echoes'], ['fx_8_scifi', 'Sci-fi']],
+  'Sound effects': [['reverse_cymbal', 'Reverse cymbal'], ['guitar_fret_noise', 'Guitar fret noise'], ['breath_noise', 'Breath'], ['seashore', 'Seashore'], ['bird_tweet', 'Bird tweet'], ['telephone_ring', 'Telephone ring'], ['helicopter', 'Helicopter'], ['applause', 'Applause'], ['gunshot', 'Gunshot']],
+};
+const RELEASE = { Keys: 0.35, 'Guitar & bass': 0.25, Orchestra: 0.5, 'Brass & wind': 0.25, 'Mallets & world': 0.6, Synth: 0.6, 'Sound effects': 0.4 };
+for (const [group, list] of Object.entries(MORE_SAMPLED)) for (const [file, name] of list) if (!SAMPLED[file]) SAMPLED[file] = { name, file, group, release: RELEASE[group] };
 const sampleBank = new Map(); // id -> Map(midi -> AudioBuffer)
 const sampleLoading = new Map();
 const NOTE_INDEX = { C: 0, Db: 1, D: 2, Eb: 3, E: 4, F: 5, Gb: 6, G: 7, Ab: 8, A: 9, Bb: 10, B: 11 };
@@ -985,8 +1509,7 @@ export function loadInstrument(id, onProgress) {
     const def = SAMPLED[id];
     let text = await load(`sf:${def.file}`);
     if (!text) {
-      const res = await fetch(`${SF_BASE}${def.file}-mp3.js`);
-      if (!res.ok) throw new Error('download failed');
+      const res = await fetchFirst([`${SF_BASE}${def.file}-mp3.js`, `${SF_RAW}${def.file}-mp3.js`]);
       text = await res.text();
       store(`sf:${def.file}`, text);
     }
@@ -1284,6 +1807,82 @@ const CATS = {
 };
 // bank D: empty until a clip is chopped into pads (Song → a clip → "Chop to pads")
 for (let i = 1; i <= 16; i += 1) PADS.push({ name: `Chop ${i}`, color: ['#ff5d73', '#ffb347', '#7ee0a1', '#5b86ff'][(i - 1) % 4], play: () => {}, bank: 'D', cat: 'Your chops' });
+// bank E: real instrument hits (one note of a recorded instrument)
+// bank F: real drum hits (single recorded drums from many kits)
+// Each downloads the first time its bank is opened (or it is played), then stays in this browser.
+const hitBufs = new Map();
+const hitJobs = new Map();
+function loadHit(file) {
+  if (!hitJobs.has(file)) {
+    const job = sampleFile(file).then((b) => audio().decodeAudioData(b.slice(0))).then((buf) => { hitBufs.set(file, buf); return buf; });
+    job.catch(() => hitJobs.delete(file));
+    hitJobs.set(file, job);
+  }
+  return hitJobs.get(file);
+}
+const realDrum = (file, gain, fallback) => ({
+  load: () => loadHit(file),
+  play: (ctx, out, t, o = {}) => {
+    const b = hitBufs.get(file);
+    if (!b) { loadHit(file).catch(() => {}); fallback(ctx, out, t, o); return; }
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    const g = ctx.createGain();
+    g.gain.value = gain * (o.vel ?? 1);
+    chain(s, g, out);
+    s.start(t);
+  },
+});
+const realNote = (id, m, len, fallback) => ({
+  load: () => loadInstrument(id),
+  play: (ctx, out, t, o = {}) => {
+    if (!isLoaded(id)) { loadInstrument(id).catch(() => {}); fallback(ctx, out, t, o); return; }
+    sampledVoice(id, ctx, out, t, m, o.vel ?? 0.9).stop(t + len);
+  },
+});
+const DS = 'drum-samples/';
+PADS.push(
+  { name: 'Taiko', color: '#ff6b5a', ...realNote('taiko_drum', 45, 1.2, kickBoom) },
+  { name: 'Timpani', color: '#e8875f', ...realNote('timpani', 43, 1.6, kickBoom) },
+  { name: 'Orchestra hit', color: '#ffd36b', ...realNote('orchestra_hit', 60, 0.8, stab) },
+  { name: 'Steel drum', color: '#5fd0c9', ...realNote('steel_drums', 64, 0.8, triangleBell) },
+  { name: 'Agogo', color: '#f7c873', ...realNote('agogo', 70, 0.5, cowbell) },
+  { name: 'Woodblock (real)', color: '#d9a066', ...realNote('woodblock', 72, 0.3, woodblock) },
+  { name: 'Melodic tom', color: '#ff7aa8', ...realNote('melodic_tom', 50, 0.8, (c, o, t, v) => tom(c, o, t, v, 160, 100)) },
+  { name: 'Synth drum', color: '#c39bff', ...realNote('synth_drum', 48, 0.8, kickPunch) },
+  { name: 'Pizzicato', color: '#8ea6ff', ...realNote('pizzicato_strings', 57, 0.6, stab) },
+  { name: 'Tubular bell', color: '#bfe9ff', ...realNote('tubular_bells', 72, 2.5, bellHit) },
+  { name: 'Tinkle bell', color: '#d6f0ff', ...realNote('tinkle_bell', 84, 1.2, triangleBell) },
+  { name: 'Reverse cymbal (real)', color: '#8fd3ff', ...realNote('reverse_cymbal', 60, 2.2, reverseCymbal) },
+  { name: 'Gunshot', color: '#ff4f4f', ...realNote('gunshot', 60, 1, impact) },
+  { name: 'Applause', color: '#ffe08a', ...realNote('applause', 60, 2.5, vinyl) },
+  { name: 'Bird tweet', color: '#9be7b4', ...realNote('bird_tweet', 84, 1, zap) },
+  { name: 'Phone ring', color: '#ffb347', ...realNote('telephone_ring', 72, 1.5, zap) },
+);
+for (const p of PADS.slice(-16)) { p.bank = 'E'; p.cat = 'Real instrument hits'; }
+PADS.push(
+  { name: 'Kick acoustic', color: '#ff4f6d', ...realDrum(`${DS}acoustic-kit/kick.wav`, 1, kick) },
+  { name: 'Kick studio', color: '#ff6b81', ...realDrum(`${DS}Kit8/kick.wav`, 1, kickPunch) },
+  { name: 'Kick FM', color: '#e0707f', ...realDrum(`${DS}4OP-FM/kick.wav`, 1, kickBoom) },
+  { name: 'Kick breakbeat', color: '#ff8f9e', ...realDrum(`${DS}breakbeat9/kick.wav`, 1, kickLofi) },
+  { name: 'Snare acoustic', color: '#ffb347', ...realDrum(`${DS}acoustic-kit/snare.wav`, 0.9, snare) },
+  { name: 'Snare live room', color: '#ffc46b', ...realDrum(`${DS}Kit3/snare.wav`, 0.9, snare) },
+  { name: 'Snare breakbeat', color: '#e8a960', ...realDrum(`${DS}breakbeat8/snare.wav`, 0.9, snareLofi) },
+  { name: 'Snare 80s machine', color: '#ffd36b', ...realDrum(`${DS}LINN/snare.wav`, 0.9, snareTrap) },
+  { name: 'Hat acoustic', color: '#7ee0a1', ...realDrum(`${DS}acoustic-kit/hihat.wav`, 0.6, hatTight) },
+  { name: 'Hat compact machine', color: '#6cc995', ...realDrum(`${DS}KPR77/hihat.wav`, 0.6, hatTight) },
+  { name: 'Hat breakbeat', color: '#9be7b4', ...realDrum(`${DS}breakbeat13/hihat.wav`, 0.6, hatPedal) },
+  { name: 'Hat techno', color: '#5fd0c9', ...realDrum(`${DS}Techno/hihat.wav`, 0.6, hatTight) },
+  { name: 'Tom high acoustic', color: '#ff9ec2', ...realDrum(`${DS}acoustic-kit/tom1.wav`, 0.85, (c, o, t, v) => tom(c, o, t, v, 230, 150)) },
+  { name: 'Tom mid acoustic', color: '#ff8ab4', ...realDrum(`${DS}acoustic-kit/tom2.wav`, 0.85, (c, o, t, v) => tom(c, o, t, v, 180, 120)) },
+  { name: 'Tom low acoustic', color: '#ff7aa8', ...realDrum(`${DS}acoustic-kit/tom3.wav`, 0.85, (c, o, t, v) => tom(c, o, t, v, 140, 85)) },
+  { name: 'Tom rhythm box', color: '#e88fb0', ...realDrum(`${DS}CR78/tom1.wav`, 0.85, (c, o, t, v) => tom(c, o, t, v, 200, 140)) },
+);
+for (const p of PADS.slice(-16)) { p.bank = 'F'; p.cat = 'Real drum hits'; }
+// downloads every sound of a 16-pad bank (call when the bank is opened)
+export function loadPadBank(base) {
+  return Promise.allSettled(PADS.slice(base, base + 16).map((p) => p.load?.()).filter(Boolean));
+}
 for (const p of PADS) p.cat = p.cat || Object.keys(CATS).find((c) => CATS[c].includes(p.name)) || 'Other';
 
 // ------------------------------------------------------------- mastering

@@ -12,6 +12,8 @@ if (config.trustProxy) app.set('trust proxy', config.trustProxy);
 // Always allow Supabase (files, uploads) even if SUPABASE_URL is missing or
 // changes later — otherwise covers and recordings silently fail to load.
 const supabase = [...new Set([config.supabaseUrl, 'https://*.supabase.co'].filter(Boolean))].join(' ');
+// live collaboration in the Music Studio uses Supabase Realtime (a WebSocket)
+const realtime = [...new Set([config.supabaseUrl.replace(/^https:/, 'wss:'), 'wss://*.supabase.co'].filter((u) => u.startsWith('wss:')))].join(' ');
 const csp = [
   "default-src 'self'",
   "script-src 'self'",
@@ -31,7 +33,7 @@ const csp = [
 // The Creator Studio may also load the free in-browser speech model (auto-lyrics).
 const studioCsp = csp
   .replace("script-src 'self'", "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'")
-  .replace(`connect-src 'self' ${supabase}`, `connect-src 'self' ${supabase} https://cdn.jsdelivr.net https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`)
+  .replace(`connect-src 'self' ${supabase}`, `connect-src 'self' ${supabase} ${realtime} https://cdn.jsdelivr.net https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`)
   .replace("worker-src 'self'", "worker-src 'self' blob:");
 
 app.use((req, res, next) => {

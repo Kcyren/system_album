@@ -867,7 +867,7 @@ function snapSteps(m, key, steps) {
 // Uses TD-PSOLA: short sound grains, one per voice cycle, are re-spaced to the new pitch.
 // `formant` (semitones) squeezes/stretches each grain, which changes how big the
 // voice sounds (child ↔ giant) separately from the note.
-export async function processVoice(buffer, { key = 9, scale = 'minor', style = 'off', shift = 0, formant = 0, onProgress } = {}) {
+export async function processVoice(buffer, { key = 9, scale = 'minor', style = 'off', shift = 0, formant = 0, harmony = 0, onProgress } = {}) {
   const sr = buffer.sampleRate;
   const len = buffer.length;
   const x = new Float32Array(len);
@@ -882,14 +882,16 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
   const { f0, hop, offset } = await pitchTrack(x, sr, onProgress);
   const frames = f0.length;
   const semis = new Float32Array(frames);
-  const alpha = cfg.speed ? 1 - Math.exp(-(hop / sr) / cfg.speed) : 1;
+  const speed = harmony ? 0.025 : cfg.speed; // a harmony glides between notes like a real singer
+  const alpha = speed ? 1 - Math.exp(-(hop / sr) / speed) : 1;
   let cur = total;
   for (let f = 0; f < frames; f += 1) {
     if (f0[f] > 0) {
       const m = ftom(f0[f]) + shift;
       let fix = amount ? snapSteps(m, key, steps) - m : 0;
       if (cfg.keep && Math.abs(fix) < cfg.keep) fix = 0;
-      const want = total + amount * fix;
+      // harmony: the note `harmony` scale steps away from the sung note, always in key
+      const want = harmony ? total + diatonic(snapSteps(m, key, SCALES[scale] || SCALES.minor), key, scale, harmony) - m : total + amount * fix;
       cur += alpha * (want - cur);
       semis[f] = cur + (cfg.vib ? cfg.vib[1] * Math.sin(2 * Math.PI * cfg.vib[0] * ((f * hop) / sr)) : 0);
     } else { cur = total; semis[f] = cur; }
@@ -1097,10 +1099,11 @@ function notch(x, sr, hz, q = 8) {
 export const CLICK_HZ = [1100, 1760]; // the Voice → beat click (beat, bar)
 // moments where a new sound starts (spectral flux), with how strong each one is.
 // notchHz: pitches to remove first (the click track, if it was heard through speakers)
-export function findHits(buffer, { notchHz = [] } = {}) {
+export function findHits(buffer, { notchHz = [], profile = null } = {}) {
   const sr = buffer.sampleRate;
   const x = monoOf(buffer);
   for (const hz of notchHz) { notch(x, sr, hz); notch(x, sr, hz); }
+  prepVoice(x, sr);
   const N = 1024;
   const hop = 256;
   const frames = Math.max(0, Math.floor((x.length - N) / hop));
@@ -1152,13 +1155,21 @@ export function findHits(buffer, { notchHz = [] } = {}) {
     const start = Math.max(0, Math.round(hit.t * sr) - Math.round(sr * 0.01));
     for (let i = 0; i < M; i += 1) { r2[i] = (x[start + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / M)); i2[i] = 0; }
     fft(r2, i2);
-    let low = 0; let mid = 0; let high = 0; let tot = 0; let cen = 0;
+    let low = 0; let mid = 0; let high = 0; let tot = 0; let cen = 0; let logSum = 0; let cnt = 0; let lin = 0;
     for (let k = bin(30); k < Math.min(M / 2, bin(14000)); k += 1) {
       const p = r2[k] * r2[k] + i2[k] * i2[k];
       const hz = (k * sr) / M;
       if (hz < 180) low += p; else if (hz < 4000) mid += p; else high += p;
       tot += p; cen += p * hz;
+      if (hz > 300) { logSum += Math.log(p + 1e-12); lin += p; cnt += 1; }
     }
+    // noisy ("sh", "ts", "pf") ≈ 1, tonal ("oo", tongue click "tok") ≈ 0
+    hit.flat = cnt ? Math.min(1, Math.exp(logSum / cnt) / (lin / cnt + 1e-12)) : 0;
+    // how long the sound lasts (until it drops to a third of its start)
+    let fe = hit.f + 1;
+    const r0 = rms[Math.min(frames - 1, hit.f + 1)] || 1e-6;
+    while (fe < frames - 1 && fe - hit.f < Math.round((0.6 * sr) / hop) && rms[fe] > r0 * 0.33) fe += 1;
+    hit.dur = ((fe - hit.f) * hop) / sr;
     cen /= tot || 1;
     hit.cen = Math.max(50, cen);
     hit.low = low / (tot || 1);
@@ -1168,7 +1179,36 @@ export function findHits(buffer, { notchHz = [] } = {}) {
     hit.strength = hit.flux / fmax;
   }
   classifyHits(hits);
+  if (profile) classifyByProfile(hits, profile);
   return hits;
+}
+// remove rumble (one-pole high-pass ~60 Hz) and bring the loudest moment to the same level
+function prepVoice(x, sr) {
+  const a = Math.exp((-2 * Math.PI * 60) / sr);
+  let px = 0; let py = 0; let peak = 0;
+  for (let i = 0; i < x.length; i += 1) { const y = a * (py + x[i] - px); px = x[i]; py = y; x[i] = y; if (Math.abs(y) > peak) peak = Math.abs(y); }
+  if (peak > 1e-4) { const g = 0.9 / peak; for (let i = 0; i < x.length; i += 1) x[i] *= g; }
+}
+// a hit as numbers that tell sounds apart (brightness, bass, highs, noisiness, ring, length)
+export const hitVector = (x) => [Math.log2(Math.max(50, x.cen)) * 1.2, x.low * 3, x.high * 3, x.flat * 3, Math.min(1.5, x.ring) * 1.5, Math.min(0.6, x.dur) * 4];
+// "Teach my sounds": every hit becomes the sound it is closest to among the ones you recorded
+export const BEATBOX_KINDS = ['kick', 'snare', 'clap', 'hat', 'open', 'bass', 'rim', 'shaker'];
+function classifyByProfile(hits, profile) {
+  const samples = [];
+  for (const kind of BEATBOX_KINDS) for (const v of profile[kind] || []) samples.push({ kind, v });
+  if (new Set(samples.map((s) => s.kind)).size < 2) return;
+  for (const hit of hits) {
+    const v = hitVector(hit);
+    let best = null;
+    let dist = Infinity;
+    for (const s of samples) { let d = 0; for (let i = 0; i < v.length; i += 1) d += (v[i] - s.v[i]) ** 2; if (d < dist) { dist = d; best = s.kind; } }
+    if (best) hit.kind = best;
+  }
+}
+// the features of the clearest hits in a short recording (for teaching one sound)
+export function teachHits(buffer) {
+  const hits = findHits(buffer);
+  return hits.filter((x) => x.strength > 0.25).sort((p, q) => q.strength - p.strength).slice(0, 6).map(hitVector);
 }
 // what a single sound is, by fixed rules (used when the hits don't form clear groups)
 // (beatboxed snares “ka”/“pf” sit around 1.5–4.5 kHz, hi-hats “ts” around 6–10 kHz)
@@ -1209,7 +1249,11 @@ function classifyHits(hits) {
     names = [dark, bright];
   } else names = [ruled(groups[0])];
   groups.forEach((g, gi) => { for (const x of members(g)) x.kind = names[gi]; });
-  for (const x of hits) if (x.kind === 'hat' && x.ring > 0.35) x.kind = 'open';
+  for (const x of hits) {
+    if (x.kind === 'hat' && (x.ring > 0.35 || x.dur > 0.2)) x.kind = x.cen < 4800 ? 'shaker' : 'open'; // "shhh" vs "tsss"
+    else if (x.kind === 'snare' && x.dur < 0.06 && x.flat < 0.12) x.kind = 'rim'; // tongue click "tk" / "tok"
+    else if (x.kind === 'kick' && x.dur > 0.3 && x.low > 0.45) x.kind = 'bass'; // long "dooom" / "mmm" = 808
+  }
 }
 // tempo that makes the hits line up best on an 8th-note grid (prefers 70–150 BPM, near `hint`)
 export function guessTempo(times, hint = 90) {
@@ -1226,8 +1270,9 @@ export function guessTempo(times, hint = 90) {
   return Math.round(best);
 }
 // hits → Beat maker pattern. `origin` = time of beat 1 (null: the first hit)
-export function voiceToBeat(buffer, { bpm, origin = null, add808 = true, clicked = false } = {}) {
-  const hits = findHits(buffer, { notchHz: clicked ? CLICK_HZ : [] });
+// profile = the sounds you taught (“Teach my sounds”), so any word can be any drum
+export function voiceToBeat(buffer, { bpm, origin = null, add808 = true, clicked = false, profile = null } = {}) {
+  const hits = findHits(buffer, { notchHz: clicked ? CLICK_HZ : [], profile });
   if (!hits.length) return null;
   const tempo = bpm || guessTempo(hits.map((x) => x.t));
   const six = 60 / tempo / 4;
@@ -1236,59 +1281,112 @@ export function voiceToBeat(buffer, { bpm, origin = null, add808 = true, clicked
   const bars = Math.max(1, Math.min(8, Math.ceil((Math.max(...steps.map((x) => x.s), 0) + 1) / 16)));
   const total = bars * 16;
   const row = () => Array(total).fill(0);
-  const rows = { kick: row(), snare: row(), hat: row(), open: row(), bass: row() };
+  const rows = Object.fromEntries(BEATBOX_KINDS.map((k) => [k, row()]));
   const placed = steps.filter((x) => x.s < total);
   for (const x of placed) {
-    rows[x.kind][x.s] = x.strength > 0.45 ? 1 : 0.55;
-    if (x.kind === 'kick' && add808) rows.bass[x.s] = 1;
+    const kind = rows[x.kind] ? x.kind : 'snare';
+    const v = x.strength > 0.45 ? 1 : 0.55;
+    if (rows[kind][x.s] < v) rows[kind][x.s] = v;
+    if (kind === 'kick' && add808) rows.bass[x.s] = 1;
   }
+  const count = (...kinds) => placed.filter((x) => kinds.includes(x.kind)).length;
   // Beat maker rows: Kick, Snare, Clap, Hi-hat, Open hat, 808, Rim, Shaker (ROW_PADS)
   return {
     bpm: Math.round(tempo), bars, found: placed.length, cut: steps.length - placed.length,
-    counts: { kick: placed.filter((x) => x.kind === 'kick').length, snare: placed.filter((x) => x.kind === 'snare').length, hat: placed.filter((x) => x.kind === 'hat' || x.kind === 'open').length },
-    rows: [rows.kick, rows.snare, row(), rows.hat, rows.open, rows.bass, row(), row()],
+    counts: { kick: count('kick'), snare: count('snare'), hat: count('hat', 'open'), clap: count('clap'), rim: count('rim'), shaker: count('shaker'), bass: count('bass') },
+    rows: [rows.kick, rows.snare, rows.clap, rows.hat, rows.open, rows.bass, rows.rim, rows.shaker],
   };
 }
 // humming / singing → melody rows (bottom row = home note of the key, 15 rows = 2 octaves)
+// Steps: clean the recording → pitch of every 12 ms → smooth it and fix octave slips →
+// cut it into notes where the pitch really changes or the voice dips ("la-la-la") →
+// one steady pitch per note (the middle value), pulled to the song key.
 export async function voiceToMelody(buffer, { bpm, key, scale, origin = null, rows = 15 } = {}) {
   const sr = buffer.sampleRate;
-  const { f0, hop, offset } = await pitchTrack(monoOf(buffer), sr);
+  const x = monoOf(buffer);
+  prepVoice(x, sr);
+  const { f0, hop, offset } = await pitchTrack(x, sr);
   const steps = SCALES[scale] || SCALES.minor;
-  // notes: runs of frames that stay on one note of the key
+  const n = f0.length;
+  const median = (a) => { const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; };
+  // loudness of each frame
+  const env = new Float32Array(n);
+  for (let f = 0; f < n; f += 1) {
+    const c = Math.round(offset + f * hop);
+    let e = 0; let cnt = 0;
+    for (let i = Math.max(0, c - hop); i < Math.min(x.length, c + hop); i += 2) { e += x[i] * x[i]; cnt += 1; }
+    env[f] = Math.sqrt(e / (cnt || 1));
+  }
+  let peakEnv = 0;
+  for (let f = 0; f < n; f += 1) if (env[f] > peakEnv) peakEnv = env[f];
+  // pitch in semitones, smoothed (median of 7 frames)
+  const raw = Array.from(f0, (v) => (v > 0 ? ftom(v) : 0));
+  const sm = new Float32Array(n);
+  for (let f = 0; f < n; f += 1) {
+    if (!raw[f] || env[f] < peakEnv * 0.05) continue;
+    const near = [];
+    for (let k = Math.max(0, f - 3); k <= Math.min(n - 1, f + 3); k += 1) if (raw[k]) near.push(raw[k]);
+    sm[f] = median(near);
+  }
+  // octave slips (the tracker sometimes jumps an octave): keep near the recent notes
+  const hist = [];
+  for (let f = 0; f < n; f += 1) {
+    if (!sm[f]) continue;
+    if (hist.length >= 8) { const r = median(hist); while (sm[f] - r > 8) sm[f] -= 12; while (r - sm[f] > 8) sm[f] += 12; }
+    hist.push(sm[f]);
+    if (hist.length > 40) hist.shift();
+  }
+  const frameT = (f) => (offset + f * hop) / sr;
+  const noteOf = (v) => snapSteps(v, key, steps);
   const notes = [];
   let cur = null;
   let unv = 0;
-  for (let f = 0; f < f0.length; f += 1) {
-    const t = (offset + f * hop) / sr;
-    if (!(f0[f] > 0)) { unv += 1; if (cur && unv > 3) { notes.push(cur); cur = null; } continue; }
+  const close = () => { if (cur) { cur.m = noteOf(median(cur.vals)); notes.push(cur); cur = null; } };
+  for (let f = 0; f < n; f += 1) {
+    if (!sm[f]) { unv += 1; if (unv > 3) close(); continue; }
     unv = 0;
-    const m = snapSteps(ftom(f0[f]), key, steps);
-    if (cur && cur.m === m) { cur.end = t; continue; }
-    if (cur && cur.pending === m) { cur.hold += 1; if (cur.hold >= 4) { notes.push(cur); cur = { m, start: t, end: t, hold: 0 }; } continue; }
-    if (cur) { cur.pending = m; cur.hold = 1; continue; }
-    cur = { m, start: t, end: t, hold: 0 };
+    if (cur) {
+      // the voice dipped and came back: a new note on the same pitch ("la-la")
+      if (env[f] >= cur.peak) { cur.peak = env[f]; cur.low = env[f]; } else cur.low = Math.min(cur.low, env[f]);
+      if (cur.vals.length > 6 && cur.low < cur.peak * 0.45 && env[f] > cur.low * 1.8) close();
+    }
+    if (cur) {
+      const m = noteOf(sm[f]);
+      const was = noteOf(median(cur.vals.slice(-8)));
+      if (m !== was) {
+        let hold = 0;
+        for (let k = f; k < Math.min(n, f + 4); k += 1) if (sm[k] && noteOf(sm[k]) === m) hold += 1;
+        if (hold >= 3) close(); // a real change (not a wobble)
+      }
+    }
+    if (!cur) cur = { start: frameT(f), end: frameT(f), vals: [], peak: env[f], low: env[f] };
+    cur.end = frameT(f) + hop / sr;
+    cur.vals.push(sm[f]);
   }
-  if (cur) notes.push(cur);
-  const good = notes.filter((n) => n.end - n.start >= 0.08);
+  close();
+  const good = notes.filter((nt) => nt.end - nt.start >= 0.07);
   if (!good.length) return null;
-  const tempo = bpm || guessTempo(good.map((n) => n.start));
+  const tempo = bpm || guessTempo(good.map((nt) => nt.start));
   const six = 60 / tempo / 4;
   const t0 = origin ?? good[0].start;
   // move the whole tune by octaves so it sits in the middle of the grid
   const rowNote = (r) => 48 + key + steps[r % 7] + 12 * Math.floor(r / 7);
-  const med = [...good].map((n) => n.m).sort((a, b) => a - b)[Math.floor(good.length / 2)];
+  const med = median(good.map((nt) => nt.m));
   const oct = 12 * Math.round((rowNote(7) - med) / 12);
-  const lastStep = Math.max(...good.map((n) => Math.round((n.end - t0) / six)));
+  const lastStep = Math.max(...good.map((nt) => Math.round((nt.end - t0) / six)));
   const bars = Math.max(1, Math.min(8, Math.ceil((lastStep + 1) / 16)));
   const out = Array.from({ length: rows }, () => Array(bars * 16).fill(0));
   let placed = 0;
-  for (const n of good) {
-    const m = n.m + oct;
+  for (const nt of good) {
+    let m = nt.m + oct;
+    while (m > rowNote(rows - 1)) m -= 12; // a note just outside the 2 octaves comes inside
+    while (m < rowNote(0)) m += 12;
     let r = -1;
     for (let k = 0; k < rows; k += 1) if (rowNote(k) === m) r = k;
-    if (r < 0) continue; // outside the 2 octaves
-    const a = Math.max(0, Math.round((n.start - t0) / six));
-    const b = Math.min(bars * 16, Math.max(a + 1, Math.round((n.end - t0) / six)));
+    if (r < 0) continue;
+    const a = Math.max(0, Math.round((nt.start - t0) / six));
+    if (a >= bars * 16) continue;
+    const b = Math.min(bars * 16, Math.max(a + 1, Math.round((nt.end - t0) / six)));
     for (let s = a; s < b; s += 1) { for (const rr of out) rr[s] = 0; out[r][s] = 1; }
     placed += 1;
   }
@@ -2035,4 +2133,188 @@ export async function makeZip(files) {
   endRec.setUint32(0, 0x06054b50, true); endRec.setUint16(8, files.length, true); endRec.setUint16(10, files.length, true);
   endRec.setUint32(12, cdSize, true); endRec.setUint32(16, offset, true);
   return new Blob([...chunks, ...central, endRec.buffer], { type: 'application/zip' });
+}
+
+// ============================================================ music helpers
+// The note `deg` scale steps away from an in-key note m (deg 2 = a 3rd, 4 = a 5th, 7 = an octave).
+export function diatonic(m, key, scale, deg) {
+  const steps = SCALES[scale] || SCALES.minor;
+  const rel = Math.round(m) - key;
+  const oct = Math.floor(rel / 12);
+  const pc = rel - oct * 12;
+  let i = steps.indexOf(pc);
+  if (i < 0) { i = 0; for (let j = 0; j < steps.length; j += 1) if (steps[j] < pc) i = j; }
+  const total = i + deg;
+  const o2 = oct + Math.floor(total / 7);
+  return key + o2 * 12 + steps[((total % 7) + 7) % 7];
+}
+
+// Groove for note clips (piano roll): swing pushes every 2nd 16th note late (like the
+// Beat maker), humanize adds tiny timing and loudness differences, like a real player.
+// Deterministic (same notes → same result), so the song sounds the same every time.
+const hashRand = (i, seed) => { const x = Math.sin((i + 1) * 12.9898 + seed * 78.233) * 43758.5453; return x - Math.floor(x); };
+export function grooveNotes(notes, { swing = 0, human = 0, bpm = 90, seed = 1 } = {}) {
+  if (!swing && !human) return notes;
+  const s16 = 60 / bpm / 4;
+  return notes.map((n, i) => {
+    let t = n.t;
+    const k = Math.round(t / s16);
+    if (swing && k % 2 === 1 && Math.abs(t - k * s16) < s16 * 0.25) t += swing * s16;
+    let v = n.v ?? 0.8;
+    if (human) {
+      t += (hashRand(i, seed) - 0.5) * 2 * human * 0.022;
+      v *= 1 - human * 0.35 * hashRand(i + 999, seed);
+    }
+    return { ...n, t: Math.max(0, t), v };
+  });
+}
+// the same idea for one Beat maker hit: a small delay (s) and a loudness factor
+export function grooveStep(abs, row, human) {
+  if (!human) return { dt: 0, k: 1 };
+  return { dt: hashRand(abs * 17 + row, 3) * human * 0.02, k: 1 - human * 0.3 * hashRand(abs * 31 + row, 7) };
+}
+
+// Sidechain "pump": the volume dips on every beat and swells back, as if the kick
+// pushed the sound down. depth 0..1. Scheduled on a gain parameter from song time `from`.
+export function schedulePump(param, { depth, from, when, until, beat }) {
+  if (!depth) return;
+  const n = 48;
+  const len = beat * 0.92;
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const x = i / (n - 1);
+    curve[i] = x < 0.04 ? 1 - depth * (x / 0.04) : 1 - depth * (1 - (x - 0.04) / 0.96) ** 2.2;
+  }
+  param.setValueAtTime(1, when);
+  for (let k = Math.ceil(from / beat - 1e-6), c = 0; k * beat < until && c < 6000; k += 1, c += 1) {
+    const at = when + (k * beat - from);
+    if (at < when) continue;
+    try { param.setValueCurveAtTime(curve, at, len); } catch { /* overlapping event: skip it */ }
+  }
+}
+
+// ---- fit a sample to the song: change its pitch (semitones) and its tempo
+function resample(buf, r) {
+  const len = Math.max(1, Math.round(buf.length / r));
+  const out = new AudioBuffer({ length: len, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c += 1) {
+    const x = buf.getChannelData(c);
+    const y = out.getChannelData(c);
+    for (let i = 0; i < len; i += 1) { const p = i * r; const i0 = Math.floor(p); const f = p - i0; const a = x[i0] || 0; y[i] = a + ((x[i0 + 1] || 0) - a) * f; }
+  }
+  return out;
+}
+// WSOLA time-stretch: output length = input × factor, same pitch.
+export async function stretchBuffer(buf, factor, onProgress) {
+  if (Math.abs(factor - 1) < 0.002) return buf;
+  const sr = buf.sampleRate;
+  const N = Math.round(sr * 0.046) & ~3;
+  const Hs = N / 2;
+  const Ha = Hs / factor;
+  const delta = Math.round(sr * 0.012);
+  const outLen = Math.max(1, Math.round(buf.length * factor));
+  const chs = buf.numberOfChannels;
+  const xs = Array.from({ length: chs }, (_, c) => buf.getChannelData(c));
+  const mono = new Float32Array(buf.length);
+  for (let c = 0; c < chs; c += 1) for (let i = 0; i < buf.length; i += 1) mono[i] += xs[c][i] / chs;
+  const win = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
+  const out = new AudioBuffer({ length: outLen, numberOfChannels: chs, sampleRate: sr });
+  const ys = Array.from({ length: chs }, (_, c) => out.getChannelData(c));
+  let prev = 0; // where the last frame was read from
+  const frames = Math.ceil(outLen / Hs);
+  for (let k = 0; k < frames; k += 1) {
+    const ideal = Math.round(k * Ha);
+    let best = ideal;
+    if (k > 0) {
+      // the spot near `ideal` that best continues the previous frame (no phasing / clicks)
+      const nat = prev + Hs;
+      let bestScore = -Infinity;
+      for (let d = -delta; d <= delta; d += 4) {
+        const cand = ideal + d;
+        if (cand < 0 || cand + N >= buf.length) continue;
+        let s = 0;
+        for (let i = 0; i < N; i += 8) { const a = nat + i; if (a >= buf.length) break; s += mono[a] * mono[cand + i]; }
+        if (s > bestScore) { bestScore = s; best = cand; }
+      }
+    }
+    best = Math.max(0, Math.min(buf.length - 1, best));
+    const o = k * Hs;
+    for (let c = 0; c < chs; c += 1) {
+      const x = xs[c];
+      const y = ys[c];
+      for (let i = 0; i < N; i += 1) { const di = o + i; if (di >= outLen) break; const si = best + i; if (si >= x.length) break; y[di] += x[si] * win[i]; }
+    }
+    prev = best;
+    if (k % 60 === 0) { onProgress?.(k / frames); await pause(); }
+  }
+  onProgress?.(1);
+  return out;
+}
+// tempoRatio = songBpm / sampleBpm (> 1 = faster). semis = pitch change.
+export async function fitBuffer(buf, { tempoRatio = 1, semis = 0 } = {}, onProgress) {
+  const r = 2 ** (semis / 12);
+  const shifted = semis ? resample(buf, r) : buf;
+  return stretchBuffer(shifted, r / tempoRatio, onProgress);
+}
+
+// ---- loudness (LUFS, the way streaming services measure it) and tonal balance
+export async function measureLoudness(buf) {
+  const sr = buf.sampleRate;
+  const ctx = new OfflineAudioContext(buf.numberOfChannels, buf.length, sr);
+  const s = ctx.createBufferSource();
+  s.buffer = buf;
+  const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 1500; shelf.gain.value = 4;
+  const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 38; hp.Q.value = 0.5;
+  s.connect(shelf).connect(hp).connect(ctx.destination);
+  s.start();
+  const k = await ctx.startRendering();
+  const block = Math.round(sr * 0.4);
+  const hop = Math.round(sr * 0.1);
+  const blocks = [];
+  for (let o = 0; o + block <= k.length; o += hop) {
+    let z = 0;
+    for (let c = 0; c < k.numberOfChannels; c += 1) { const d = k.getChannelData(c); let sq = 0; for (let i = o; i < o + block; i += 2) sq += d[i] * d[i]; z += sq / (block / 2); }
+    blocks.push(z);
+  }
+  const lk = (z) => -0.691 + 10 * Math.log10(z || 1e-12);
+  let peak = 0;
+  for (let c = 0; c < buf.numberOfChannels; c += 1) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i += 1) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
+  const peakDb = 20 * Math.log10(peak || 1e-6);
+  const abs = blocks.filter((z) => lk(z) > -70);
+  if (!abs.length) return { lufs: -70, peak: peakDb };
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  const rel = lk(mean(abs)) - 10;
+  const gated = abs.filter((z) => lk(z) > rel);
+  return { lufs: lk(mean(gated.length ? gated : abs)), peak: peakDb };
+}
+export const BANDS = [40, 80, 160, 315, 630, 1250, 2500, 5000, 10000, 16000];
+// level of each octave band in dB, relative to the average of all bands, so a quiet and
+// a loud song can be compared for "more bass / fewer highs"
+export async function bandBalance(buf) {
+  const sr = buf.sampleRate;
+  const N = 4096;
+  const d = buf.getChannelData(0);
+  const d2 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : d;
+  const step = Math.max(N, Math.floor(buf.length / 160));
+  const sum = new Float64Array(BANDS.length);
+  const re = new Float64Array(N);
+  const im = new Float64Array(N);
+  const bandOf = new Int8Array(N / 2).fill(-1);
+  for (let b = 1; b < N / 2; b += 1) {
+    const f = (b * sr) / N;
+    if (f < BANDS[0] / Math.SQRT2) continue;
+    bandOf[b] = BANDS.findIndex((c) => f < c * Math.SQRT2);
+  }
+  let frames = 0;
+  for (let o = 0; o + N < buf.length; o += step) {
+    for (let i = 0; i < N; i += 1) { re[i] = ((d[o + i] + d2[o + i]) / 2) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N)); im[i] = 0; }
+    fft(re, im);
+    for (let b = 1; b < N / 2; b += 1) { const bi = bandOf[b]; if (bi >= 0) sum[bi] += re[b] * re[b] + im[b] * im[b]; }
+    frames += 1;
+    if (frames % 20 === 0) await pause();
+  }
+  const db = Array.from(sum, (v) => 10 * Math.log10(v / Math.max(1, frames) + 1e-12));
+  const avg = db.reduce((a, b) => a + b, 0) / db.length;
+  return db.map((v) => v - avg);
 }

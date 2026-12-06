@@ -208,6 +208,15 @@ export function pianoRoll(app, { clip, onChange, onClose, onPlay }) {
     touch();
   };
   const zoom = (f) => { pxPerBeat = Math.max(30, Math.min(260, pxPerBeat * f)); draw(); };
+  // groove: applied when the clip is rendered, so the notes you see stay on the grid
+  const groove = (key, label, max, title) => {
+    const r = h('input', { type: 'range', min: '0', max: String(max), step: '0.02', value: String(clip[key] || 0), 'aria-label': label });
+    const out = h('output', {}, `${Math.round(((clip[key] || 0) / max) * 100)}%`);
+    r.addEventListener('input', () => { out.textContent = `${Math.round((Number(r.value) / max) * 100)}%`; });
+    r.addEventListener('change', () => { onChange?.(true); clip[key] = Number(r.value); touch(); });
+    r.addEventListener('dblclick', () => { r.value = '0'; out.textContent = '0%'; onChange?.(true); clip[key] = 0; touch(); });
+    return h('label', { class: 'pr-groove', title: `${title} (double-click: off)` }, label, r, out);
+  };
   const btn = (label, title, fn, cls = 'btn small') => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick: fn }, label);
 
   const panel = h('div', { class: 'pr' },
@@ -221,6 +230,8 @@ export function pianoRoll(app, { clip, onChange, onClose, onPlay }) {
       instSel ? h('label', {}, 'Sound', instSel) : null,
       h('label', {}, 'Grid', gridSel),
       btn(L('target', 'Quantize'), 'Snap every note to the grid', quantize),
+      groove('swing', 'Swing', 0.4, 'Pushes every 2nd 16th note late — a bouncy, laid-back feel'),
+      groove('human', 'Humanize', 1, 'Tiny timing and loudness differences, like a real player'),
       isPads ? null : btn('−1', 'Move all notes down a semitone', () => transpose(-1)),
       isPads ? null : btn('+1', 'Move all notes up a semitone', () => transpose(1)),
       isPads ? null : btn('Oct −', 'All notes an octave lower', () => transpose(-12)),

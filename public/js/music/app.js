@@ -10,6 +10,7 @@ import { launchpad } from './launchpad.js';
 import { voiceBeatView } from './voicebeat.js';
 import { djView } from './dj.js';
 import { cloudBar } from './cloud.js';
+import { collab } from './collab.js';
 import { L, ic, setL } from './icons.js';
 
 const SETTINGS_KEY = 'sa_music_settings';
@@ -77,6 +78,23 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     if (app.settings.studioMode) { go('song'); window.scrollTo(0, 0); }
     showStudio();
   });
+  // ---- MIDI keyboard / pads: connect from any tab, see that notes arrive, choose what the keys play
+  const midiLed = h('i', { class: 'ms-midi-led', 'aria-hidden': 'true' });
+  const midiText = h('span', {}, 'MIDI keyboard');
+  const midiBtn = h('button', { class: 'btn small ms-midi', type: 'button', title: 'Connect a USB MIDI keyboard, Launchkey or Launchpad (Chrome / Edge)' }, midiLed, ic('keyboard'), midiText);
+  const midiTarget = h('select', { class: 'ms-midi-target', 'aria-label': 'What the MIDI keys play', title: 'What the keys of your MIDI keyboard play' },
+    h('option', { value: 'keys' }, 'Keys play: instrument'), h('option', { value: 'pads' }, 'Keys play: drum pads'));
+  midiTarget.addEventListener('change', () => app.lp.setTarget(midiTarget.value));
+  midiBtn.addEventListener('click', () => app.lp.connect());
+  let ledTimer = 0;
+  const showMidiState = () => {
+    const on = app.lp.connected;
+    midiBtn.classList.toggle('connected', on);
+    midiText.textContent = on ? (app.lp.devices.length > 1 ? `${app.lp.devices.length} MIDI devices` : app.lp.name.replace(/s*MIDIs*d*$/i, '') || 'MIDI connected') : 'MIDI keyboard';
+    midiBtn.title = on ? `Connected: ${app.lp.devices.join(', ') || app.lp.name}. Press to check again.` : 'Connect a USB MIDI keyboard, Launchkey or Launchpad (Chrome / Edge)';
+    midiTarget.hidden = !on;
+    midiTarget.value = app.lp.target;
+  };
   const settingsBar = h('div', { class: 'ms-settings' },
     studioBtn,
     h('label', {}, 'Key', keySel, scaleSel),
@@ -91,7 +109,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
         root.requestFullscreen?.().catch(() => {});
       },
     }, L('fit', 'Full screen')),
-    h('button', { class: 'btn small', type: 'button', title: 'Bigger buttons and timeline', onclick: () => settingsBar.closest('.ms').classList.toggle('big') }, L('zoomin', 'Bigger')));
+    h('button', { class: 'btn small', type: 'button', title: 'Bigger buttons and timeline', onclick: () => settingsBar.closest('.ms').classList.toggle('big') }, L('zoomin', 'Bigger')),
+    h('span', { class: 'ms-midi-wrap' }, midiBtn, midiTarget));
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) settingsBar.closest('.ms')?.classList.remove('big'); });
 
   // ---- views
@@ -117,6 +136,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     made[id].show?.();
     tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.id === id)));
     try { localStorage.setItem('sa_music_tab', id); } catch { /* ignore */ }
+    app.onTab?.(id); // live jam: tell the others which tab you are on
   }
   // views are built once and kept (so the Launchpad can play drums/keys from any tab)
   function make(id) {
@@ -128,6 +148,9 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   app.view = make;
   app.peek = (id) => made[id] || null; // a view only if it already exists
   app.lp = launchpad(app);
+  app.lp.listeners.add(showMidiState);
+  app.lp.onActivity = () => { midiLed.classList.add('on'); clearTimeout(ledTimer); ledTimer = setTimeout(() => midiLed.classList.remove('on'), 120); };
+  showMidiState();
   // reconnect pads / keyboard automatically once MIDI has been allowed before
   navigator.permissions?.query({ name: 'midi', sysex: true }).then((r) => { if (r.state === 'granted') app.lp.connect(true); }).catch(() => {});
   for (const [id, iconName, label, title] of tabs) tabBar.append(h('button', { type: 'button', role: 'tab', 'data-id': id, title, onclick: () => go(id) }, L(iconName, label)));
@@ -136,6 +159,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   made.song = songView(app);
   const cloud = cloudBar(app, { api, upload, features });
   Object.assign(app, { api, upload, features: features || {}, saveOnline: () => cloud.saveNow({ checkpoint: true }) });
+  const jam = collab(app, { cloud });
+  cloud.el.querySelector('.ms-cloud-actions')?.prepend(jam.el);
   let start = 'song';
   try { start = localStorage.getItem('sa_music_tab') || 'song'; } catch { /* ignore */ }
   go(tabs.some(([id]) => id === start) ? start : 'song');
@@ -184,6 +209,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
       document.documentElement.classList.remove('ms-studio-open');
       app.mic.close();
       app.lp.close();
+      jam.destroy();
       cloud.leave();
     },
   };

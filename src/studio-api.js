@@ -592,6 +592,19 @@ router.delete('/music/projects/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ------------------------------------------------- live collaboration (jam)
+// Two studio accounts edit the same song together. The browsers talk through a
+// Supabase Realtime channel (presence = who is here + cursors, broadcast = edits).
+// The channel name is derived from the song id with the server's secret, so only
+// someone signed in to this studio can learn it; it is never stored or shown.
+router.get('/music/projects/:id/jam', async (req, res) => {
+  await needMusic();
+  const id = musicId(req.params.id);
+  if (!config.supabaseUrl || !config.supabasePublishableKey) throw new HttpError(503, 'Live collaboration needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.');
+  const room = require('crypto').createHmac('sha256', config.supabaseSecretKey || 'jam').update(`jam:${id}`).digest('hex').slice(0, 40);
+  res.json({ url: config.supabaseUrl, key: config.supabasePublishableKey, room: `jam-${room}`, me: config.displayName(req.user.email) });
+});
+
 // ------------------------------------------------- listen links (feedback)
 async function needShares() {
   if (!(await schemaFeatures()).v9) throw new HttpError(503, 'Listen links need a one-time database update: run supabase/migrations/009_music_shares.sql in the Supabase SQL Editor.');

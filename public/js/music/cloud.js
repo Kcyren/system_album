@@ -204,5 +204,5 @@ export function cloudBar(app, { api, upload, features }) {
       h('button', { class: 'btn small', type: 'button', onclick: mySongs }, L('folder', 'My songs')),
       h('button', { class: 'btn small', type: 'button', onclick: versions, title: 'Go back to an earlier version' }, L('reset', 'Versions')),
       h('button', { class: 'btn small', type: 'button', onclick: newSong }, L('plus', 'New song'))));
-  return { el, saveNow, leave: () => { if (timer) { clearTimeout(timer); saveNow(); } } };
+  return { el, saveNow, openSong, leave: () => { if (timer) { clearTimeout(timer); saveNow(); } } };
 }

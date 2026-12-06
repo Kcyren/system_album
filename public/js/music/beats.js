@@ -2,7 +2,7 @@
 // chord loops in the song key, your own pad sounds, and "Add to song".
 import {
   audio, liveMaster, PADS, PAD_KEYS, playPad, offline, makeOut, chordOn, PROGRESSIONS, INSTRUMENTS,
-  store, load, bufferToStore, bufferFromStore, cleanVoice, NOTE_NAMES, recorderNode, loadInstrument, KITS, loadKit, loadPadBank,
+  store, load, bufferToStore, bufferFromStore, cleanVoice, NOTE_NAMES, recorderNode, loadInstrument, KITS, loadKit, loadPadBank, grooveStep,
 } from './engine.js';
 import { launchpadPanel } from './launchpad.js';
 import { L, ic, setL } from './icons.js';
@@ -62,11 +62,12 @@ export function beatsView(app) {
   function playStep(ctx, drums, chords, t, abs) {
     const local = abs % total();
     const bar = Math.floor(abs / STEPS);
-    for (const row of pat.rows) {
+    pat.rows.forEach((row, ri) => {
       const v = row.steps[local];
-      if (!v || row.mute) continue;
-      playPad(ctx, drums, t, row.pad, app.customPads, { vel: v, note: bassNote(bar), chord: chordAt(bar) || undefined, len: 60 / app.settings.bpm });
-    }
+      if (!v || row.mute) return;
+      const gr = grooveStep(abs, ri, pat.human || 0);
+      playPad(ctx, drums, t + gr.dt, row.pad, app.customPads, { vel: v * gr.k, note: bassNote(bar), chord: chordAt(bar) || undefined, len: 60 / app.settings.bpm });
+    });
     if (local % STEPS === 0) {
       const ch = chordAt(bar);
       if (ch) {
@@ -399,6 +400,7 @@ export function beatsView(app) {
     if (PRESETS[id].bpm) app.set({ bpm: PRESETS[id].bpm });
     chordSel.value = pat.chords;
     swing.value = String(pat.swing);
+    human.value = String(pat.human || 0);
     savePat();
     drawGrid();
     presetSel.value = '';
@@ -414,6 +416,8 @@ export function beatsView(app) {
   loadChordSound();
   const swing = h('input', { type: 'range', min: '0', max: '0.4', step: '0.02', value: String(pat.swing), 'aria-label': 'Swing / groove' });
   swing.addEventListener('input', () => { pat.swing = Number(swing.value); savePat(); });
+  const human = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(pat.human || 0), 'aria-label': 'Humanize', title: 'Tiny timing and loudness differences on every hit, like a real drummer (0 = robot-perfect)' });
+  human.addEventListener('input', () => { pat.human = Number(human.value); savePat(); });
   const vol = (key, label) => {
     const r = h('input', { type: 'range', min: '0', max: '1.2', step: '0.05', value: String(pat[key] ?? 0.8), 'aria-label': label });
     r.addEventListener('input', () => { pat[key] = Number(r.value); savePat(); liveBus(); });
@@ -453,7 +457,8 @@ export function beatsView(app) {
       grid,
       h('div', { class: 'ms-beat-opts' },
         h('label', {}, L('piano', 'Chords'), chordSel, chordSound),
-        h('label', { class: 'ms-slider' }, 'Swing', swing),
+        h('label', { class: 'ms-slider', title: 'Pushes every 2nd 16th note late: a bouncy, laid-back groove' }, 'Swing', swing),
+        h('label', { class: 'ms-slider', title: 'Tiny timing and loudness differences, like a real drummer' }, 'Humanize', human),
         vol('drumVol', 'Drums'), vol('chordVol', 'Chords')),
       h('div', { class: 'ms-export' },
         h('label', { title: 'Your pattern (1–8 bars) repeats until it fills this length' }, 'Song length ', barsSel),
@@ -528,9 +533,22 @@ export function beatsView(app) {
         try { localStorage.setItem('sa_beat', JSON.stringify(pat)); } catch { /* ignore */ }
         chordSel.value = pat.chords;
         swing.value = String(pat.swing);
+        human.value = String(pat.human || 0);
         drawGrid();
       },
       parts: { seqPanel, padsPanel },
+      loadPreset(id) {
+        if (!PRESETS[id]) return;
+        stop();
+        const keep = { drumVol: pat.drumVol, chordVol: pat.chordVol, chordSound: pat.chordSound };
+        pat = { ...fromPreset(id), ...keep, chords: 'off' }; // the template brings its own chords
+        page = 0;
+        chordSel.value = pat.chords;
+        swing.value = String(pat.swing);
+        human.value = String(pat.human || 0);
+        savePat();
+        drawGrid();
+      },
       renderBeat: (bars) => renderBars(bars || Number(barsSel.value)),
       beatName: () => `Beat ${NOTE_NAMES[app.settings.key]}${app.settings.scale === 'minor' ? 'm' : ''} ${app.settings.bpm}`,
       key: (e) => { const j = PAD_KEYS.indexOf(e.key.toLowerCase()); const i = j < 0 ? -1 : j + bank; if (i >= 0 && !e.repeat && !e.ctrlKey && !e.metaKey) { e.preventDefault(); hitPad(i); return true; } return false; },

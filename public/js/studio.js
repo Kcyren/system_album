@@ -2185,7 +2185,9 @@ async function showApp() {
   $('#loading').hidden = true;
   $('#app').hidden = false;
   $('#logout').hidden = false;
-  const [tab, sub] = decodeURIComponent(location.hash.slice(1)).split('/');
+  const [tab, sub, jamId] = decodeURIComponent(location.hash.slice(1)).split('/');
+  // a live-jam invite (#music/jam/<song id>): remember the id, openTab shortens the address
+  if (tab === 'music' && sub === 'jam' && jamId) { try { sessionStorage.setItem('sa_jam', jamId); } catch { /* ignore */ } }
   if (views[tab]) openTab(tab, ...(sub ? [sub] : []));
   else openTab('overview');
 }

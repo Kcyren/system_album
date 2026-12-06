@@ -22,7 +22,11 @@ export function launchpad(app) {
   const lp = {
     access: null, out: null, sysex: false, connected: false, name: '',
     octave: 0, lit: new Map(), held: new Set(), listeners: new Set(),
+    // what the keys of a MIDI keyboard play: 'keys' (the Keys sound) or 'pads' (the 16 drum pads)
+    target: localStorage.getItem('sa_midi_target') === 'pads' ? 'pads' : 'keys',
+    onActivity: null, devices: [],
   };
+  lp.setTarget = (t) => { lp.target = t === 'pads' ? 'pads' : 'keys'; try { localStorage.setItem('sa_midi_target', lp.target); } catch { /* ignore */ } };
   const beats = () => app.peek('beats')?.api;
   const keys = () => app.peek('keys')?.api;
 
@@ -135,7 +139,8 @@ export function launchpad(app) {
       return;
     }
     if (!isOn && !isOff) return;
-    if (ch === 9) { if (isOn) (beats() || app.view('beats').api).pad(((d1 - 36) % 16 + 16) % 16, d2 / 127); }
+    if (isOn) lp.onActivity?.(d1, d2);
+    if (ch === 9 || lp.target === 'pads') { if (isOn) (beats() || app.view('beats').api).pad(((d1 - 36) % 16 + 16) % 16, d2 / 127); }
     else {
       const k = keys() || app.view('keys').api;
       if (isOn) k.noteOn(`midi${d1}`, [d1], Math.max(0.15, d2 / 127)); else k.noteOff(`midi${d1}`);
@@ -163,9 +168,12 @@ export function launchpad(app) {
     if (!a) return;
     let found = '';
     busy = [];
+    lp.devices = [];
     for (const input of a.inputs.values()) {
       const fromLp = isLp(input);
       if (!fromLp && isDawPort(input)) { input.onmidimessage = null; continue; }
+      const nice = input.name.replace(/^MIDIIN2 ((.*))$/, '$1');
+      if (!lp.devices.includes(nice)) lp.devices.push(nice);
       input.onmidimessage = (e) => fromPort(e, fromLp);
       input.open?.().catch(() => busy.push(input.name));
       if (fromLp) found = found && isLp({ name: found }) ? found : input.name.replace(/^MIDIIN2 \((.*)\)$/, '$1');

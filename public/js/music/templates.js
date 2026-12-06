@@ -1,0 +1,176 @@
+// Song templates: a ready song skeleton in one click — tempo + key, drums, chords,
+// a bass line, the arrangement (Intro / Verse / Hook…), a mix with sidechain pump,
+// and an empty vocal track with the right voice sound and auto-tune.
+import { progressionNotes } from './chords.js';
+import { L } from './icons.js';
+
+// key: 0 = C … 11 = B. beat: a Beat maker style. chords: scale degrees, one per bar.
+export const TEMPLATES = {
+  trap: {
+    name: 'Trap', bpm: 140, key: 6, scale: 'minor', beat: 'trap', art: ['#7b2cff', '#ff2e63'],
+    blurb: 'Dark pads, bell arp, 808s, hard auto-tune',
+    chords: { degrees: [0, 0, 5, 4], inst: 'sf_warmpad', pattern: 'block', vol: 0.55, pump: 0.35 },
+    lead: { degrees: [0, 0, 5, 4], inst: 'bell', pattern: 'broken', rate: 4, vol: 0.4 },
+    voice: { fx: 'rap', tune: 'robotic' },
+  },
+  lofi: {
+    name: 'Lo-fi', bpm: 85, key: 5, scale: 'major', beat: 'lofi', art: ['#ff9a8b', '#6a5acd'],
+    blurb: 'Jazzy Rhodes 7ths, lazy swing drums',
+    chords: { degrees: [1, 4, 0, 5], inst: 'sf_rhodes', pattern: 'block', seventh: true, vol: 0.7, pump: 0.25, swing: 0.2, human: 0.5 },
+    bass: { inst: 'sf_fbass', vol: 0.7 },
+    voice: { fx: 'studio', tune: 'natural' },
+  },
+  ballad: {
+    name: 'Pop ballad', bpm: 72, key: 0, scale: 'major', beat: 'rnb', art: ['#ffd36b', '#ff5d73'],
+    blurb: 'Grand piano, strings, slow groove',
+    chords: { degrees: [0, 4, 5, 3], inst: 'sf_grand', pattern: 'broken', rate: 2, vol: 0.75, human: 0.35 },
+    pad: { degrees: [0, 4, 5, 3], inst: 'sf_strings', vol: 0.35 },
+    bass: { inst: 'sf_fbass', vol: 0.6 },
+    voice: { fx: 'studio', tune: 'ballad' },
+  },
+  afro: {
+    name: 'Afrobeats', bpm: 106, key: 7, scale: 'major', beat: 'afro', art: ['#36d07a', '#ffb347'],
+    blurb: 'Bouncy guitar stabs, log drums feel',
+    chords: { degrees: [0, 3, 4, 3], inst: 'sf_nylon', pattern: 'stabs', vol: 0.65, swing: 0.1 },
+    bass: { inst: 'sf_fbass', vol: 0.7 },
+    voice: { fx: 'studio', tune: 'rnb' },
+  },
+  drill: {
+    name: 'Drill', bpm: 142, key: 4, scale: 'minor', beat: 'drill', art: ['#3a4767', '#5fd0c9'],
+    blurb: 'Choir + strings, sliding 808 groove',
+    chords: { degrees: [0, 6, 5, 6], inst: 'sf_choir', pattern: 'block', vol: 0.5, pump: 0.2 },
+    lead: { degrees: [0, 6, 5, 6], inst: 'sf_strings', pattern: 'pulse', vol: 0.3 },
+    voice: { fx: 'rap', tune: 'off' },
+  },
+  edm: {
+    name: 'Dance / EDM', bpm: 124, key: 9, scale: 'minor', beat: 'pop', art: ['#00e5ff', '#b07cff'],
+    blurb: 'Pumping pad chords, four-on-the-floor',
+    chords: { degrees: [5, 3, 0, 4], inst: 'sf_warmpad', pattern: 'pulse', vol: 0.6, pump: 0.65 },
+    bass: { inst: 'bass', vol: 0.65, pump: 0.5 },
+    voice: { fx: 'studio', tune: 'strong' },
+  },
+  boombap: {
+    name: 'Boom bap', bpm: 90, key: 2, scale: 'minor', beat: 'boombap', art: ['#c8a165', '#5b3a29'],
+    blurb: '90s hip-hop, dusty keys',
+    chords: { degrees: [5, 3, 0, 4], inst: 'sf_rhodes', pattern: 'stabs', vol: 0.6, swing: 0.2, human: 0.4 },
+    bass: { inst: 'sf_fbass', vol: 0.7 },
+    voice: { fx: 'rap', tune: 'off' },
+  },
+  reggaeton: {
+    name: 'Reggaeton', bpm: 95, key: 9, scale: 'minor', beat: 'dembow', art: ['#ff5d73', '#ffd36b'],
+    blurb: 'Dembow rhythm, pluck chords',
+    chords: { degrees: [0, 5, 2, 6], inst: 'pluck', pattern: 'stabs', vol: 0.6, pump: 0.2 },
+    bass: { inst: 'bass', vol: 0.7 },
+    voice: { fx: 'studio', tune: 'strong' },
+  },
+};
+
+// arrangement in bars: drums sit out in the Intro and Outro
+const PLAN = [['Intro', 4], ['Hook', 8], ['Verse', 16], ['Hook', 8], ['Verse', 16], ['Hook', 8], ['Outro', 4]];
+
+export function templatesPanel(app, { onDone } = {}) {
+  const { h, toast } = app;
+  const el = h('div', { class: 'tp panel', hidden: true, role: 'region', 'aria-label': 'Song templates' });
+  const status = h('span', { class: 'muted small', role: 'status' });
+  const NAMES = ['C', 'C#', 'D', 'E♭', 'E', 'F', 'F#', 'G', 'A♭', 'A', 'B♭', 'B'];
+  let busy = false;
+
+  async function build(id) {
+    if (busy) return;
+    const tp = TEMPLATES[id];
+    const song = app.song;
+    if (song.songEnd() > 0) {
+      const online = app.features?.music;
+      if (!confirm(online ? `Start a new song from “${tp.name}”? Your current song stays saved in My songs.` : `Start a new song from “${tp.name}”? This replaces the song in this browser (it isn’t saved online). Download it first if you want to keep it.`)) return;
+      if (online) await app.saveOnline?.().catch(() => {});
+    }
+    busy = true;
+    el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      status.textContent = `Building your ${tp.name} song…`;
+      song.newSong(`${tp.name} idea`);
+      app.set({ bpm: tp.bpm, key: tp.key, scale: tp.scale });
+      const bar = (60 / tp.bpm) * 4;
+      const total = PLAN.reduce((n, [, b]) => n + b, 0);
+      const sections = [];
+      let at = 0;
+      for (const [name, bars] of PLAN) { sections.push({ name, start: at * bar, end: (at + bars) * bar }); at += bars; }
+      song.setSections(sections);
+      const introBars = PLAN[0][1];
+      const outroBars = PLAN[PLAN.length - 1][1];
+      const opts = (c) => ({ key: tp.key, scale: tp.scale, bpm: tp.bpm, pattern: c.pattern || 'block', rate: c.rate || 4, seventh: Boolean(c.seventh || tp.chords.seventh), octaves: 1 });
+
+      // drums (from the Beat maker style) from the end of the intro to the start of the outro
+      status.textContent = 'Recording the drums…';
+      const beats = app.view('beats').api;
+      beats.loadPreset(tp.beat);
+      const beatBuf = await beats.renderBeat(total - introBars - outroBars);
+      const drums = song.addBuffer(beatBuf, { name: `${tp.name} drums`, kind: 'beat', at: introBars * bar });
+      song.patchTrack(drums.track.id, { name: 'Drums', vol: 0.9 });
+
+      status.textContent = 'Playing the chords…';
+      const chords = progressionNotes(tp.chords.degrees, { ...opts(tp.chords), bars: total, bass: Boolean(tp.bass) });
+      const cc = await song.addNotes({ notes: chords.notes, inst: tp.chords.inst, at: 0, name: 'Chords', kind: 'keys', bars: total, swing: tp.chords.swing || 0, human: tp.chords.human || 0 });
+      song.patchTrackOf(cc.id, { name: 'Chords', vol: tp.chords.vol ?? 0.7, pump: tp.chords.pump || 0 });
+      if (tp.bass && chords.bassNotes.length) {
+        status.textContent = 'Adding the bass…';
+        // the bass plays with the drums (not in the Intro / Outro)
+        const a = introBars * bar - 0.001;
+        const b = (total - outroBars) * bar - 0.001;
+        const bassNotes = chords.bassNotes.filter((n) => n.t >= a && n.t < b).map((n) => ({ ...n, t: Math.max(0, n.t - introBars * bar) }));
+        const bc = await song.addNotes({ notes: bassNotes, inst: tp.bass.inst, at: introBars * bar, name: 'Bass', kind: 'keys', bars: total - introBars - outroBars });
+        song.patchTrackOf(bc.id, { name: 'Bass', vol: tp.bass.vol ?? 0.7, pump: tp.bass.pump || 0 });
+      }
+      for (const part of ['lead', 'pad']) {
+        const p = tp[part];
+        if (!p) continue;
+        status.textContent = part === 'lead' ? 'Adding the melody…' : 'Adding the strings…';
+        // the lead plays in the hooks only; the pad under everything
+        const n = progressionNotes(p.degrees, { ...opts(p), bars: part === 'pad' ? total : 8 });
+        if (part === 'pad') {
+          const c = await song.addNotes({ notes: n.notes.map((x) => ({ ...x, m: x.m + 12, v: 0.55 })), inst: p.inst, at: 0, name: 'Strings', kind: 'keys', bars: total });
+          song.patchTrackOf(c.id, { name: 'Strings', vol: p.vol ?? 0.4 });
+        } else {
+          let trackId = null;
+          for (const s of sections.filter((x) => x.name === 'Hook')) {
+            const c = await song.addNotes({ notes: n.notes.map((x) => ({ ...x, m: x.m + 12 })), inst: p.inst, at: s.start, name: 'Hook melody', kind: 'keys', bars: 8, track: trackId });
+            trackId = song.trackIdOf(c.id);
+            song.patchTrackOf(c.id, { name: 'Hook melody', vol: p.vol ?? 0.4, pan: 0.2 });
+          }
+        }
+      }
+      song.addVoiceTrack({ name: 'Vocals', fx: tp.voice.fx, tune: tp.voice.tune });
+      song.finishTemplate();
+      status.textContent = '';
+      el.hidden = true;
+      toast(`${tp.name} song ready at ${tp.bpm} BPM in ${NAMES[tp.key]} ${tp.scale}. Press Play, then record on the Vocals track.`);
+      onDone?.();
+    } catch (e) {
+      status.textContent = `Couldn’t build the template: ${e.message}`;
+    } finally {
+      busy = false;
+      el.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  const cards = Object.entries(TEMPLATES).map(([id, tp]) => h('button', {
+    type: 'button', class: 'tp-card', style: `--a:${tp.art[0]};--b:${tp.art[1]}`, onclick: () => build(id),
+    title: `Start a new ${tp.name} song`,
+  },
+  h('span', { class: 'tp-art', 'aria-hidden': 'true' }, h('i', { class: 'tp-disc' }), h('i', { class: 'tp-bars' }, ...Array.from({ length: 7 }, (_, i) => h('b', { style: `--i:${i}` })))),
+  h('span', { class: 'tp-meta' },
+    h('b', {}, tp.name),
+    h('span', { class: 'tp-tags' }, h('em', {}, `${tp.bpm} BPM`), h('em', {}, `${NAMES[tp.key]}${tp.scale === 'minor' ? 'm' : ''}`)),
+    h('small', {}, tp.blurb))));
+
+  el.append(
+    h('div', { class: 'ch-head' }, h('b', {}, L('layers', 'Start from a template')),
+      h('button', { type: 'button', class: 'btn small', title: 'Close', onclick: () => { el.hidden = true; } }, L('x'))),
+    h('p', { class: 'hint' }, 'A full song skeleton in one click: drums, chords, bass, the arrangement (Intro, Hook, Verse…), a mix with sidechain pump and a vocal track set up for the style. Change anything afterwards.'),
+    h('div', { class: 'tp-grid' }, ...cards),
+    status);
+  return {
+    el,
+    toggle(show = el.hidden) { el.hidden = !show; if (show) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); },
+  };
+}

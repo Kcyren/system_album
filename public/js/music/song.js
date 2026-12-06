@@ -1382,7 +1382,6 @@ export function songView(app) {
     loopBtn.setAttribute('aria-pressed', String(on));
   }
   transport.insertBefore(loopBtn, transport.querySelector('.ms-zoom'));
-  transport.insertBefore(punchBtn, transport.querySelector('.ms-zoom'));
   loopBtn.addEventListener('click', () => {
     if (project.loop?.on) project.loop.on = false;
     else {
@@ -1816,6 +1815,7 @@ export function songView(app) {
   const punchBar = h('div', { class: 'ms-punchbar', hidden: true });
   const punchState = h('b', { class: 'ms-switch-state' });
   const punchBtn = h('button', { type: 'button', class: 'ms-switch', title: 'Punch in/out: Record only re-records the bars you choose (e.g. bars 9–12) and stops by itself — the rest of the take stays.', 'aria-label': 'Punch in / out' }, ic('record'), h('span', {}, 'Punch'), punchState);
+  transport.insertBefore(punchBtn, loopBtn.nextSibling); // next to Loop
   function showPunch() {
     const p = project.punch;
     const on = Boolean(p?.on);

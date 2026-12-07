@@ -6,6 +6,7 @@ import {
 } from './engine.js';
 import { launchpadPanel } from './launchpad.js';
 import { L, ic, setL } from './icons.js';
+import { knob } from './knob.js';
 
 const STEPS = 16;
 export const ROW_PADS = [0, 1, 2, 3, 4, 5, 6, 10];
@@ -418,11 +419,12 @@ export function beatsView(app) {
   swing.addEventListener('input', () => { pat.swing = Number(swing.value); savePat(); });
   const human = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(pat.human || 0), 'aria-label': 'Humanize', title: 'Tiny timing and loudness differences on every hit, like a real drummer (0 = robot-perfect)' });
   human.addEventListener('input', () => { pat.human = Number(human.value); savePat(); });
-  const vol = (key, label) => {
+  const vol = (key, label, reset, help) => {
     const r = h('input', { type: 'range', min: '0', max: '1.2', step: '0.05', value: String(pat[key] ?? 0.8), 'aria-label': label });
     r.addEventListener('input', () => { pat[key] = Number(r.value); savePat(); liveBus(); });
-    return h('label', { class: 'ms-slider' }, label, r);
+    return knob(r, { label, reset, size: 40, format: (v) => (v <= 0 ? 'Off' : String(Math.round((v / 1.2) * 100))), help });
   };
+  const pctOf = (max) => (v) => `${Math.round((v / max) * 100)}%`;
   const barsSel = h('select', { 'aria-label': 'How many bars' }, ...[4, 8, 16, 32, 64].map((n) => h('option', { value: String(n) }, `${n} bars (${Math.round(n * barSec())} s)`)));
   barsSel.value = '16';
   app.onChange((p) => { if ('bpm' in p) [...barsSel.options].forEach((o) => { o.textContent = `${o.value} bars (${Math.round(Number(o.value) * barSec())} s)`; }); });
@@ -457,9 +459,11 @@ export function beatsView(app) {
       grid,
       h('div', { class: 'ms-beat-opts' },
         h('label', {}, L('piano', 'Chords'), chordSel, chordSound),
-        h('label', { class: 'ms-slider', title: 'Pushes every 2nd 16th note late: a bouncy, laid-back groove' }, 'Swing', swing),
-        h('label', { class: 'ms-slider', title: 'Tiny timing and loudness differences, like a real drummer' }, 'Humanize', human),
-        vol('drumVol', 'Drums'), vol('chordVol', 'Chords')),
+        h('div', { class: 'kn-row ms-beat-knobs' },
+          knob(swing, { label: 'Swing', format: pctOf(0.4), size: 40, help: 'Makes the beat bounce. 0% = straight and stiff (pop, trap). Turn it up for a laid-back, shuffling groove (boom bap, lo-fi, R&B). Every second little step is played a bit late.' }),
+          knob(human, { label: 'Humanize', format: pctOf(1), size: 40, help: 'Makes the drums sound played by a person instead of a robot: every hit is a tiny bit early / late and softer / louder. 0% = perfectly exact. 20–40% sounds natural.' }),
+          vol('drumVol', 'Drums', 0.9, 'Volume of the drums in this beat. 0 = off, 75 = normal, 100 = loudest. Double-click to go back to normal.'),
+          vol('chordVol', 'Chords', 0.6, 'Volume of the chord loop under the drums. 0 = off, 50 = normal, 100 = loudest. Pick the chords on the left; “Off” there = no chords at all.'))),
       h('div', { class: 'ms-export' },
         h('label', { title: 'Your pattern (1–8 bars) repeats until it fills this length' }, 'Song length ', barsSel),
         h('button', {

@@ -900,7 +900,8 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
   const frameAt = (s) => Math.min(frames - 1, Math.max(0, Math.round((s - offset) / hop)));
   const UNV = Math.round(sr * 0.006);
 
-  // analysis marks: one per voice cycle, placed on the waveform peaks
+  // analysis marks: one per voice cycle, on the waveform peaks, to a fraction of a sample
+  // (whole-sample marks jitter the high harmonics, which you hear as hiss / static)
   const marks = [];
   for (let m = 0; m < len;) {
     const fr = frameAt(m);
@@ -909,13 +910,33 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
     if (f0[fr] > 0 && marks.length) {
       const r = Math.round(P * 0.3);
       let best = -Infinity;
-      for (let i = Math.max(0, m - r); i < Math.min(len, m + r); i += 1) if (x[i] > best) { best = x[i]; pos = i; }
+      let bi = m;
+      for (let i = Math.max(1, Math.round(m - r)); i < Math.min(len - 1, m + r); i += 1) if (x[i] > best) { best = x[i]; bi = i; }
+      const a = x[bi - 1] || 0; const b = x[bi]; const c = x[bi + 1] || 0;
+      const den = a - 2 * b + c;
+      pos = bi + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0);
     }
-    marks.push({ pos, P });
-    m = pos + Math.max(16, Math.round(P));
+    marks.push({ pos, P, voiced: f0[fr] > 0 });
+    m = pos + Math.max(16, P);
+  }
+  // the real length of each voice cycle = the distance between its peaks (steadier than the
+  // frame-by-frame pitch estimate, whose small wobble would come out as a rough, noisy voice)
+  for (let i = 1; i < marks.length - 1; i += 1) {
+    const mk = marks[i];
+    if (!mk.voiced || !marks[i - 1].voiced || !marks[i + 1].voiced) continue;
+    const span = (marks[i + 1].pos - marks[i - 1].pos) / 2;
+    if (span > mk.P * 0.8 && span < mk.P * 1.25) mk.Pm = span;
   }
 
+  // cubic (Catmull-Rom) read between samples: cleaner than a straight line, no dull top end
+  const at = (sp) => {
+    const i = Math.floor(sp);
+    const f = sp - i;
+    const p0 = x[i - 1] || 0; const p1 = x[i] || 0; const p2 = x[i + 1] || 0; const p3 = x[i + 2] || 0;
+    return p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+  };
   const y = new Float32Array(len);
+  const wsum = new Float32Array(len); // how much window landed on each sample (to even the level out)
   let mi = 0;
   let count = 0;
   for (let ts = 0; ts < len;) {
@@ -924,24 +945,33 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
     const ratio = voiced ? 2 ** (semis[fr] / 12) : 1;
     while (mi < marks.length - 1 && Math.abs(marks[mi + 1].pos - ts) <= Math.abs(marks[mi].pos - ts)) mi += 1;
     const mk = marks[mi];
-    const L = Math.max(8, Math.round(mk.P));
-    const Lo = Math.max(8, Math.round(L / fr2)); // output grain half-length
-    const Pout = (voiced ? sr / f0[fr] : UNV) / ratio;
-    const gain = Math.min(2, Pout / Lo);
-    const base = Math.round(ts) - Lo;
-    for (let k = 0; k < 2 * Lo; k += 1) {
-      const dst = base + k;
-      if (dst < 0 || dst >= len) continue;
-      const sp = mk.pos + (k - Lo) * fr2;
-      const i0 = Math.floor(sp);
-      if (i0 < 0 || i0 + 1 >= len) continue;
-      const v = x[i0] + (x[i0 + 1] - x[i0]) * (sp - i0);
-      y[dst] += v * (0.5 - 0.5 * Math.cos((Math.PI * k) / Lo)) * gain;
+    const Pout = Math.max(8, (voiced ? mk.Pm || sr / f0[fr] : UNV) / ratio);
+    // grain half-length: one input cycle (resized for the voice size), and never shorter than the
+    // gap to the next grain, so grains always overlap (no gaps = no buzzing on big pitch drops)
+    const Lo = Math.max(8, mk.P / fr2, Pout);
+    const d0 = Math.max(0, Math.ceil(ts - Lo));
+    const d1 = Math.min(len - 1, Math.floor(ts + Lo));
+    for (let dst = d0; dst <= d1; dst += 1) {
+      const u = (dst - ts) / Lo; // -1..1, exact position (no rounding of where the grain sits)
+      const w = 0.5 + 0.5 * Math.cos(Math.PI * u);
+      const sp = mk.pos + (dst - ts) * fr2;
+      if (sp < 1 || sp >= len - 2) continue;
+      y[dst] += at(sp) * w;
+      wsum[dst] += w;
     }
-    ts += Math.max(8, Pout);
+    ts += Pout;
     count += 1;
     if (count % 3000 === 0) { onProgress?.(0.6 + 0.4 * (ts / len)); await pause(); }
   }
+  // even out the level: divide by the window overlap (it ripples between grains)
+  let peak = 0;
+  for (let i = 0; i < len; i += 1) {
+    y[i] /= Math.max(wsum[i], 0.5);
+    const a = Math.abs(y[i]);
+    if (a > peak) peak = a;
+  }
+  // never louder than full scale (a clipped voice crackles)
+  if (peak > 0.97) { const k = 0.97 / peak; for (let i = 0; i < len; i += 1) y[i] *= k; }
   const out = new AudioBuffer({ length: len, numberOfChannels: 1, sampleRate: sr });
   out.copyToChannel(y, 0);
   onProgress?.(1);
@@ -949,23 +979,34 @@ export async function processVoice(buffer, { key = 9, scale = 'minor', style = '
 }
 
 // --------------------------------------------------------------- export
-export function encodeWav(buffer) {
+// WAV file: 24-bit keeps every detail (quiet tails, reverb); 16-bit is smaller and gets a
+// whisper of dither so fades stay smooth instead of turning grainy.
+export function encodeWav(buffer, bits = 16) {
   const ch = Math.min(2, buffer.numberOfChannels);
   const len = buffer.length;
-  const data = new DataView(new ArrayBuffer(44 + len * ch * 2));
+  const bps = bits === 24 ? 3 : 2;
+  const data = new DataView(new ArrayBuffer(44 + len * ch * bps));
   const str = (o, s) => { for (let i = 0; i < s.length; i += 1) data.setUint8(o + i, s.charCodeAt(i)); };
-  str(0, 'RIFF'); data.setUint32(4, 36 + len * ch * 2, true); str(8, 'WAVE');
+  str(0, 'RIFF'); data.setUint32(4, 36 + len * ch * bps, true); str(8, 'WAVE');
   str(12, 'fmt '); data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, ch, true);
-  data.setUint32(24, buffer.sampleRate, true); data.setUint32(28, buffer.sampleRate * ch * 2, true);
-  data.setUint16(32, ch * 2, true); data.setUint16(34, 16, true);
-  str(36, 'data'); data.setUint32(40, len * ch * 2, true);
+  data.setUint32(24, buffer.sampleRate, true); data.setUint32(28, buffer.sampleRate * ch * bps, true);
+  data.setUint16(32, ch * bps, true); data.setUint16(34, bps * 8, true);
+  str(36, 'data'); data.setUint32(40, len * ch * bps, true);
   const chans = Array.from({ length: ch }, (_, c) => buffer.getChannelData(c));
   let o = 44;
   for (let i = 0; i < len; i += 1) {
     for (let c = 0; c < ch; c += 1) {
-      const s = Math.max(-1, Math.min(1, chans[c][i]));
-      data.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      o += 2;
+      if (bps === 3) {
+        const s = Math.max(-1, Math.min(1, chans[c][i]));
+        const v = Math.round(s < 0 ? s * 0x800000 : s * 0x7fffff);
+        data.setUint8(o, v & 0xff); data.setUint8(o + 1, (v >> 8) & 0xff); data.setUint8(o + 2, (v >> 16) & 0xff);
+        o += 3;
+      } else {
+        const d = (Math.random() - Math.random()) / 32768; // TPDF dither, 1 LSB
+        const s = Math.max(-1, Math.min(1, chans[c][i] + (chans[c][i] ? d : 0)));
+        data.setInt16(o, Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), true);
+        o += 2;
+      }
     }
   }
   return new Blob([data], { type: 'audio/wav' });
@@ -1469,6 +1510,71 @@ export async function analyseSong(buffer) {
 }
 
 // Removes rumble and quiets the background hiss between sung lines.
+// Hiss / static remover (spectral subtraction): learns the background noise from the quietest
+// moments of the take, then turns each frequency down by how much of it is that noise.
+// Gains are smoothed over time and frequency so it doesn't leave "watery" chirps.
+export function removeHiss(d, sr) {
+  const N = 2048;
+  const hop = N / 4;
+  if (d.length < N * 4) return false;
+  const win = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) win[i] = Math.sqrt(0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N)); // sqrt-Hann in and out
+  const frames = Math.floor((d.length - N) / hop) + 1;
+  const bins = N / 2 + 1;
+  const re = new Float32Array(N); const im = new Float32Array(N);
+  // pass 1: loudness of every frame, then the noise profile from the quietest 15 %
+  const mags = new Array(frames);
+  const energy = new Float32Array(frames);
+  for (let f = 0; f < frames; f += 1) {
+    const o = f * hop;
+    for (let i = 0; i < N; i += 1) { re[i] = d[o + i] * win[i]; im[i] = 0; }
+    fft(re, im);
+    const m = new Float32Array(bins);
+    let e = 0;
+    for (let k = 0; k < bins; k += 1) { m[k] = Math.hypot(re[k], im[k]); e += m[k] * m[k]; }
+    mags[f] = m;
+    energy[f] = e;
+  }
+  const order = [...energy.keys()].sort((p, q) => energy[p] - energy[q]);
+  const quiet = order.slice(0, Math.max(4, Math.floor(frames * 0.15)));
+  const noise = new Float32Array(bins);
+  for (const f of quiet) for (let k = 0; k < bins; k += 1) noise[k] += mags[f][k] / quiet.length;
+  // nothing worth removing (a clean, quiet mic): leave the take alone
+  const noiseRms = Math.sqrt(noise.reduce((s, v) => s + v * v, 0) / bins) / Math.sqrt(N * 0.375);
+  if (noiseRms < 0.0004) return false;
+  // pass 2: smoothed gains, rebuild with overlap-add
+  const out = new Float32Array(d.length);
+  const prev = new Float32Array(bins).fill(1);
+  const g = new Float32Array(bins);
+  for (let f = 0; f < frames; f += 1) {
+    const o = f * hop;
+    for (let i = 0; i < N; i += 1) { re[i] = d[o + i] * win[i]; im[i] = 0; }
+    fft(re, im);
+    const m = mags[f];
+    for (let k = 0; k < bins; k += 1) {
+      const want = Math.max(0.08, 1 - (1.6 * noise[k]) / (m[k] + 1e-9));
+      // opens fast (keeps consonants), closes gently (no chirps)
+      g[k] = want > prev[k] ? want : prev[k] * 0.55 + want * 0.45;
+    }
+    for (let k = 0; k < bins; k += 1) {
+      const s = (g[Math.max(0, k - 1)] + 2 * g[k] + g[Math.min(bins - 1, k + 1)]) / 4;
+      prev[k] = g[k];
+      re[k] *= s; im[k] *= s;
+      if (k > 0 && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; }
+    }
+    // inverse FFT (conjugate trick)
+    for (let i = 0; i < N; i += 1) im[i] = -im[i];
+    fft(re, im);
+    for (let i = 0; i < N; i += 1) out[o + i] += (re[i] / N) * win[i] * 0.5; // sqrt-Hann² at 75 % overlap adds up to 2
+  }
+  // the first / last few ms only had part of the overlap: keep the original there
+  for (let i = 0; i < N; i += 1) out[i] = d[i] * (1 - Math.min(1, i / N)) + out[i] * Math.min(1, i / N);
+  const tail = (frames - 1) * hop + N;
+  for (let i = tail - N; i < d.length; i += 1) { const w = i < tail ? Math.max(0, (tail - i) / N) : 0; out[i] = out[i] * w + d[i] * (1 - w); }
+  d.set(out);
+  return true;
+}
+
 export function cleanVoice(buffer) {
   const sr = buffer.sampleRate;
   for (let c = 0; c < buffer.numberOfChannels; c += 1) {
@@ -1478,6 +1584,8 @@ export function cleanVoice(buffer) {
     const a = rc / (rc + 1 / sr);
     let py = 0; let px = 0;
     for (let i = 0; i < d.length; i += 1) { const y = a * (py + d[i] - px); px = d[i]; d[i] = y; py = y; }
+    // hiss / static from the mic or the room (before the level is raised, so it isn't raised too)
+    removeHiss(d, sr);
     // noise gate: find the background level, then fade it down smoothly
     const win = Math.round(sr * 0.02);
     const levels = [];
@@ -1493,7 +1601,7 @@ export function cleanVoice(buffer) {
     for (let w = 0; w < levels.length; w += 1) {
       const loud = Math.max(levels[w], levels[w + 1] || 0, levels[w - 1] || 0) > open;
       for (let i = w * win; i < Math.min(d.length, (w + 1) * win); i += 1) {
-        g += ((loud ? 1 : 0.12) - g) * (loud ? 0.01 : 0.0008);
+        g += ((loud ? 1 : 0.05) - g) * (loud ? 0.01 : 0.0006);
         d[i] *= g;
       }
     }
@@ -2317,4 +2425,97 @@ export async function bandBalance(buf) {
   const db = Array.from(sum, (v) => 10 * Math.log10(v / Math.max(1, frames) + 1e-12));
   const avg = db.reduce((a, b) => a + b, 0) / db.length;
   return db.map((v) => v - avg);
+}
+
+// ------------------------------------------------ vocal chain: de-esser, phrase ends, pitch line
+// Pitch over time for a recording, for karaoke practice: { f0 (Hz, 0 = no note), step (s), start (s) }
+export async function pitchContour(buffer, onProgress) {
+  const n = buffer.length;
+  const x = new Float32Array(n);
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) { const d = buffer.getChannelData(c); for (let i = 0; i < n; i += 1) x[i] += d[i] / buffer.numberOfChannels; }
+  const { f0, hop, offset } = await pitchTrack(x, buffer.sampleRate, onProgress);
+  return { f0, step: hop / buffer.sampleRate, start: offset / buffer.sampleRate };
+}
+
+// Splits a signal into below / above `hz`: a steep low band (Butterworth run twice) and the
+// rest as the top band, so the two always add back up to exactly the original.
+function lr4(d, sr, hz) {
+  const lo = new Float32Array(d.length);
+  const w = Math.tan((Math.PI * hz) / sr);
+  const k = Math.SQRT2;
+  // 2nd-order Butterworth low-pass (bilinear), run twice = Linkwitz-Riley 4th order
+  const n0 = (w * w) / (1 + k * w + w * w);
+  const a1 = (2 * (w * w - 1)) / (1 + k * w + w * w);
+  const a2 = (1 - k * w + w * w) / (1 + k * w + w * w);
+  const pass = (src, dst) => {
+    let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
+    for (let i = 0; i < src.length; i += 1) {
+      const x0 = src[i];
+      const y = n0 * (x0 + 2 * x1 + x2) - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x0; y2 = y1; y1 = y; dst[i] = y;
+    }
+  };
+  pass(d, lo);
+  pass(lo, lo);
+  // the top band = everything the low band isn't (adds back up perfectly when left untouched)
+  const hi = new Float32Array(d.length);
+  for (let i = 0; i < d.length; i += 1) hi[i] = d[i] - lo[i];
+  return { lo, hi };
+}
+
+// De-esser: turns down harsh "s / sh / t" sounds. Watches the top band (above ~5.5 kHz) and
+// lowers only it, only when it jumps above the rest of the voice. amount 0..1.
+export function deEss(buffer, amount = 0.5) {
+  if (amount <= 0) return buffer;
+  const sr = buffer.sampleRate;
+  const out = new AudioBuffer({ length: buffer.length, numberOfChannels: buffer.numberOfChannels, sampleRate: sr });
+  const att = 1 - Math.exp(-1 / (0.0015 * sr));
+  const rel = 1 - Math.exp(-1 / (0.06 * sr));
+  const ratio = 1.2 + amount * 0.6; // how much louder than the body the top may get before it is turned down
+  const maxCut = 0.2 + 0.8 * (1 - amount); // never cut more than this (0.2 = -14 dB at full)
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) {
+    const d = buffer.getChannelData(c);
+    const { lo, hi } = lr4(d, sr, 5500);
+    const y = new Float32Array(d.length);
+    let eh = 0; let el = 0; let g = 1;
+    for (let i = 0; i < d.length; i += 1) {
+      const ah = Math.abs(hi[i]); const al = Math.abs(lo[i]);
+      eh += (ah > eh ? att : rel) * (ah - eh);
+      el += (al > el ? att : rel) * (al - el);
+      // sibilant when the top band is close to (or above) the body of the voice
+      const over = eh / (el * 0.35 * ratio + 1e-5);
+      const want = over > 1 ? Math.max(maxCut, 1 / over ** (0.5 + amount)) : 1;
+      g += (want < g ? 0.02 : 0.002) * (want - g);
+      y[i] = lo[i] + hi[i] * g;
+    }
+    out.copyToChannel(y, c);
+  }
+  return out;
+}
+
+// Where sung phrases end (song-clip times in seconds): sound for at least 0.35 s, then at
+// least 0.25 s of quiet. Used for delay throws (an echo on the last word of each line).
+export function phraseEnds(buffer, offset = 0, dur = buffer.duration) {
+  const sr = buffer.sampleRate;
+  const d = buffer.getChannelData(0);
+  const hop = Math.round(sr * 0.01);
+  const a = Math.floor(offset * sr);
+  const b = Math.min(d.length, Math.floor((offset + dur) * sr));
+  const env = [];
+  for (let o = a; o < b; o += hop) { let s = 0; for (let j = o; j < Math.min(b, o + hop); j += 1) s += d[j] * d[j]; env.push(Math.sqrt(s / hop)); }
+  if (!env.length) return [];
+  const peak = Math.max(...env);
+  const thr = Math.max(peak * 0.1, 0.003);
+  const ends = [];
+  let run = 0; let quiet = 0; let last = -1;
+  for (let k = 0; k < env.length; k += 1) {
+    if (env[k] > thr) { run += 1; quiet = 0; last = k; }
+    else {
+      quiet += 1;
+      if (quiet === 25 && run >= 35 && last >= 0) { ends.push((last + 1) * 0.01); run = 0; }
+      if (quiet > 25) run = 0;
+    }
+  }
+  if (run >= 35 && last >= 0) ends.push((last + 1) * 0.01);
+  return ends;
 }

@@ -12,6 +12,9 @@ import { djView } from './dj.js';
 import { cloudBar } from './cloud.js';
 import { collab } from './collab.js';
 import { L, ic, setL } from './icons.js';
+import { sliderValues } from './sliders.js';
+import { knob } from './knob.js';
+import { info } from './fader.js';
 
 const SETTINGS_KEY = 'sa_music_settings';
 
@@ -97,8 +100,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   };
   const settingsBar = h('div', { class: 'ms-settings' },
     studioBtn,
-    h('label', {}, 'Key', keySel, scaleSel),
-    h('label', {}, 'Tempo', bpmIn, h('span', { class: 'muted small' }, 'BPM'), tapBtn),
+    h('label', {}, 'Key', keySel, scaleSel, info('Key', 'The musical key of your song: the set of notes that sound right together. Major sounds happy / bright, minor sounds sad / dark. Auto-tune, chords, the keyboard and the beat all use it. Not sure? Import your instrumental: the studio finds the key for you.')),
+    h('label', {}, 'Tempo', bpmIn, h('span', { class: 'muted small' }, 'BPM'), tapBtn, info('Tempo (BPM)', 'How fast the song is, in beats per minute. 70–90 = slow (R&B, lo-fi), 90–110 = medium (hip-hop, afrobeats), 120–145 = fast (dance, trap, drill). Tap tempo: tap the button along with the music 4 times or more and it finds the BPM.')),
     h('span', { class: 'ms-settings-hint' }, 'Auto-tune, chords, the keyboard and the beat all follow this.'),
     h('button', {
       class: 'btn small ms-fs', type: 'button', title: 'Full screen with bigger controls — best while making music',
@@ -115,13 +118,13 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
 
   // ---- views
   const tabs = [
-    ['song', 'sliders', 'Song', 'Import instrumentals, record your voice, edit, mix, export'],
-    ['beats', 'drum', 'Beat maker', 'Drum pads and a beat sequencer with ready-made beats'],
-    ['keys', 'piano', 'Keys', 'Piano keyboard, one-finger chords, record melodies'],
-    ['voice', 'mic', 'Voice → beat', 'Beatbox or hum and it becomes a beat or a melody'],
-    ['dj', 'headphones', 'DJ', 'Two decks and a crossfader: mix songs like a DJ'],
-    ['tuner', 'tuner', 'Tuner', 'See which note you are singing'],
-    ['guide', 'help', 'How to', 'Step-by-step guide for beginners'],
+    ['song', 'sliders', 'Song', 'Import instrumentals, record your voice, edit, mix, export', 'Create'],
+    ['beats', 'drum', 'Beat maker', 'Drum pads and a beat sequencer with ready-made beats', 'Create'],
+    ['keys', 'piano', 'Keys', 'Piano keyboard, one-finger chords, record melodies', 'Create'],
+    ['voice', 'mic', 'Voice → beat', 'Beatbox or hum and it becomes a beat or a melody', 'Create'],
+    ['dj', 'headphones', 'DJ', 'Two decks and a crossfader: mix songs like a DJ', 'Perform'],
+    ['tuner', 'tuner', 'Tuner', 'See which note you are singing', 'Tools'],
+    ['guide', 'help', 'How to', 'Step-by-step guide for beginners', 'Tools'],
   ];
   const made = {};
   const body = h('div', { class: 'ms-body' });
@@ -144,7 +147,8 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     return made[id];
   }
   app.go = go;
-  tabBar.append(h('button', { type: 'button', class: 'ms-tab-start', title: 'Show “What do you want to make today?”', onclick: () => app.showStart?.() }, L('target', 'Start')));
+  tabBar.append(h('button', { type: 'button', class: 'ms-tab-start', title: 'Show “What do you want to make today?”', onclick: () => app.showStart?.() }, L('target', 'Start')),
+    h('button', { type: 'button', class: 'ms-tab-keys', title: 'Keyboard shortcuts (?)', 'aria-label': 'Keyboard shortcuts', onclick: () => app.showShortcuts() }, ic('keyboard')));
   app.view = make;
   app.peek = (id) => made[id] || null; // a view only if it already exists
   app.lp = launchpad(app);
@@ -153,7 +157,13 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   showMidiState();
   // reconnect pads / keyboard automatically once MIDI has been allowed before
   navigator.permissions?.query({ name: 'midi', sysex: true }).then((r) => { if (r.state === 'granted') app.lp.connect(true); }).catch(() => {});
-  for (const [id, iconName, label, title] of tabs) tabBar.append(h('button', { type: 'button', role: 'tab', 'data-id': id, title, onclick: () => go(id) }, L(iconName, label)));
+  // like the mode buttons on a controller: grouped, with a light on the one in use
+  const tabGroups = new Map();
+  for (const [id, iconName, label, title, group] of tabs) {
+    if (!tabGroups.has(group)) tabGroups.set(group, h('div', { class: 'ms-tabgrp', role: 'group', 'aria-label': group }, h('small', { class: 'ms-tabgrp-name' }, group)));
+    tabGroups.get(group).append(h('button', { type: 'button', role: 'tab', 'data-id': id, title, onclick: () => go(id) }, h('i', { class: 'ms-tab-led', 'aria-hidden': 'true' }), L(iconName, label)));
+  }
+  tabBar.append(...tabGroups.values());
 
   // the song view owns the project; make it first so other views can add to it
   made.song = songView(app);
@@ -165,8 +175,31 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
   try { start = localStorage.getItem('sa_music_tab') || 'song'; } catch { /* ignore */ }
   go(tabs.some(([id]) => id === start) ? start : 'song');
 
+  // every shortcut on one sheet ('?' anywhere in the studio)
+  const SHORTCUTS = [
+    ['Song', [['Space', 'Play / pause from where you are'], ['Space Space', 'Double-tap: play from the start'], ['R', 'Record (again: stop)'], ['S', 'Split the clip at the playhead'], ['Delete', 'Remove the selected clip'],
+      ['← →', 'Move the playhead a beat (Shift: a bar)'], ['Home', 'Back to the start'], ['M', 'Add a marker'], ['[  ]', 'Jump to the previous / next marker or section'],
+      ['H', 'History (every change, go back to any point)'], ['Ctrl + Z', 'Undo'], ['Ctrl + Y / Ctrl + Shift + Z', 'Redo'], ['Ctrl + scroll / pinch', 'Zoom the timeline']]],
+    ['Lyrics (teleprompter open)', [['Enter', 'Stamp the time of the next line'], ['↑ ↓', 'Move to the line before / after']]],
+    ['Beat maker & pads', [['1 2 3 4 · Q W E R · A S D F · Z X C V', 'Play the 16 pads'], ['Space', 'Play / stop the beat']]],
+    ['Keys', [['A W S E D F T G Y H U J K…', 'Play notes like a piano'], ['1 – 7', 'Play the chords that fit your key'], ['Z / X', 'Octave down / up']]],
+    ['Voice → beat', [['R', 'Start / stop recording']]],
+    ['DJ', [['A', 'Play / pause the left deck'], ['L', 'Play / pause the right deck']]],
+    ['Anywhere', [['?', 'This list'], ['Esc', 'Close this list · leave full-screen studio mode']]],
+  ];
+  const keysDlg = h('dialog', { class: 'ms-keys-dlg', 'aria-label': 'Keyboard shortcuts' },
+    h('div', { class: 'ms-keys-head' }, h('b', {}, L('keyboard', 'Keyboard shortcuts')),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => keysDlg.close() }, ic('x'))),
+    h('div', { class: 'ms-keys-grid' }, ...SHORTCUTS.map(([title, rows]) => h('section', {}, h('h4', {}, title),
+      h('dl', {}, ...rows.flatMap(([k, what]) => [h('dt', {}, ...k.split(' · ').map((x) => h('kbd', {}, x))), h('dd', {}, what)]))))),
+    h('p', { class: 'hint' }, 'Shortcuts don’t fire while you type in a box. While Pads or Keys is open in the Song, your computer keys play the instrument.'));
+  keysDlg.addEventListener('click', (e) => { if (e.target === keysDlg) keysDlg.close(); }); // click outside closes
+  app.showShortcuts = () => { if (!keysDlg.isConnected) document.body.append(keysDlg); if (!keysDlg.open) keysDlg.showModal(); };
+
   // keyboard shortcuts go to the visible view
   const onKey = (e) => {
+    if (e.key === '?' && !e.target.closest?.('input, select, textarea, [contenteditable]')) { e.preventDefault(); if (keysDlg.open) keysDlg.close(); else app.showShortcuts(); return; }
+    if (keysDlg.open) return;
     if (e.key === 'Escape' && app.settings.studioMode && !document.fullscreenElement && !e.target.closest?.('input, select, textarea, dialog')) { studioBtn.click(); return; }
     if (e.target.closest?.('input, select, textarea, [contenteditable]') || e.ctrlKey && !['z', 'y'].includes(e.key.toLowerCase()) || e.altKey) return;
     made[current]?.key?.(e);
@@ -197,12 +230,15 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     }, ic(iconName), h('b', {}, title), h('small', {}, sub)))));
   app.showStart = () => { startBox.hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); try { localStorage.removeItem('sa_music_start'); } catch { /* ignore */ } };
   const el = h('div', { class: 'ms' }, cloud.el, startBox, settingsBar, tabBar, tipBar, body);
+  const sliders = sliderValues(el); // every slider shows its number
   showStudio();
   if (app.settings.studioMode && current !== 'song') go('song');
   return {
     el,
     leave() {
       removeEventListener('keydown', onKey);
+      keysDlg.remove();
+      sliders.destroy();
       removeEventListener('keyup', onKeyUp);
       made.dj?.stopAll?.();
       for (const v of Object.values(made)) v?.hide?.();
@@ -308,6 +344,7 @@ export function micPanel(app, { compact = false } = {}) {
   const note = h('span', { class: 'ms-meter-note' }, 'Mic off');
   const devSel = h('select', { 'aria-label': 'Microphone' }, h('option', { value: '' }, 'Default microphone'));
   const gain = h('input', { type: 'range', min: '0.2', max: '4', step: '0.05', value: String(app.settings.micGain), 'aria-label': 'Mic volume (input gain)' });
+  gain.fmtValue = (v) => `${Math.round(v * 100)}%${Math.abs(v - 1) < 0.03 ? ' (normal)' : v > 1 ? ' louder' : ' quieter'}`; // 100% = the mic as it is
   const startBtn = h('button', { class: 'btn small primary', type: 'button' }, L('mic', 'Turn mic on'));
   const check = (key, label, title) => {
     const c = h('input', { type: 'checkbox' });
@@ -318,7 +355,7 @@ export function micPanel(app, { compact = false } = {}) {
     });
     return h('label', { class: 'check', title }, c, label);
   };
-  const latency = h('input', { type: 'range', min: '-150', max: '250', step: '5', value: String(app.settings.latencyMs), 'aria-label': 'Timing fix in milliseconds' });
+  const latency = h('input', { type: 'range', 'data-no-readout': '', min: '-150', max: '250', step: '5', value: String(app.settings.latencyMs), 'aria-label': 'Timing fix in milliseconds' });
   const latencyOut = h('span', { class: 'muted small' });
   const showLatency = () => { latencyOut.textContent = `${app.settings.latencyMs > 0 ? '+' : ''}${app.settings.latencyMs} ms`; };
   showLatency();
@@ -357,7 +394,7 @@ export function micPanel(app, { compact = false } = {}) {
   const el = h('div', { class: `ms-mic${compact ? ' compact' : ''}` },
     h('div', { class: 'ms-mic-row' }, startBtn, devSel, h('span', { class: 'ms-mic-meter' }, meter, note)),
     h('div', { class: 'ms-mic-row' },
-      h('label', { class: 'ms-slider' }, 'Mic volume', gain),
+      knob(gain, { label: 'Mic volume', format: (v) => `${Math.round(v * 100)}%`, reset: 1, size: 40, color: '#ff5d73', help: 'How loud your mic records. 100% = normal. Sing your loudest part and watch the meter: it should reach the green / yellow, never stay red. Too red = turn down (it will crackle). Too quiet = turn up a little, or move closer to the mic.' }),
       compact ? null : check('monitor', 'Hear myself (use headphones!)', 'Plays your voice back in your headphones while recording'),
       compact ? null : check('monitorFx', 'with the voice effect', 'You hear the effect/reverb of the track while singing'),
       compact ? null : check('monitorTune', 'with live auto-tune', 'Hear the track’s auto-tune in your headphones while you sing. Your recording stays natural; the final auto-tune is added after.'),
@@ -367,7 +404,7 @@ export function micPanel(app, { compact = false } = {}) {
       check('countIn', 'Count-in (1 bar of clicks before recording)', ''),
       check('metronome', 'Metronome', 'Click on every beat while playing/recording')),
     compact ? null : h('details', { class: 'ms-more' }, h('summary', {}, 'Timing fix (if your voice lands late or early)'),
-      h('div', { class: 'ms-mic-row' }, h('label', { class: 'ms-slider' }, 'Move recordings', latency, latencyOut)),
+      h('div', { class: 'ms-mic-row' }, knob(latency, { label: 'Timing fix', format: (v) => `${v > 0 ? '+' : ''}${v} ms`, reset: 0, size: 40, help: 'Moves every new recording a little in time. If your voice comes out late (after the beat), turn it right (+). If it is early, turn it left (−). 0 = no change. Bluetooth headphones usually need about +150 ms.' })),
       h('p', { class: 'hint' }, 'Bluetooth headphones add delay — wired ones are best. If your voice sounds late after recording, move this to the right (+); if early, to the left. You can also drag any clip on the timeline.')),
   );
   // call when the panel is shown again (the meter stops while it's hidden)

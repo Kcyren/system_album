@@ -4,6 +4,7 @@
 // Notes: { m: pitch (or pad number), t: start (s, from clip start), d: length (s), v: 0..1 }
 import { PADS, NOTE_NAMES, inScale, INSTRUMENTS, instrumentGroups, audio, liveMaster, playPad } from './engine.js';
 import { L, ic } from './icons.js';
+import { knob } from './knob.js';
 
 export function pianoRoll(app, { clip, onChange, onClose, onPlay }) {
   const { h } = app;
@@ -211,11 +212,8 @@ export function pianoRoll(app, { clip, onChange, onClose, onPlay }) {
   // groove: applied when the clip is rendered, so the notes you see stay on the grid
   const groove = (key, label, max, title) => {
     const r = h('input', { type: 'range', min: '0', max: String(max), step: '0.02', value: String(clip[key] || 0), 'aria-label': label });
-    const out = h('output', {}, `${Math.round(((clip[key] || 0) / max) * 100)}%`);
-    r.addEventListener('input', () => { out.textContent = `${Math.round((Number(r.value) / max) * 100)}%`; });
     r.addEventListener('change', () => { onChange?.(true); clip[key] = Number(r.value); touch(); });
-    r.addEventListener('dblclick', () => { r.value = '0'; out.textContent = '0%'; onChange?.(true); clip[key] = 0; touch(); });
-    return h('label', { class: 'pr-groove', title: `${title} (double-click: off)` }, label, r, out);
+    return knob(r, { label, size: 34, format: (v) => `${Math.round((v / max) * 100)}%`, help: `${title}. 0% = off. Double-click the knob to turn it off.` });
   };
   const btn = (label, title, fn, cls = 'btn small') => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick: fn }, label);
 

@@ -2173,12 +2173,32 @@ function showLogin(message = '') {
   $('#login-email').focus();
 }
 
+// No connection: the Music Studio still works on this device (the service worker keeps a copy,
+// songs are saved in this browser). Publishing, online songs and the other tabs need the internet.
+function showOffline() {
+  S.offline = true;
+  $('#login').hidden = true;
+  $('#loading').hidden = true;
+  $('#logout').hidden = true;
+  $('#app').hidden = false;
+  document.querySelectorAll('#tabs [data-tab]').forEach((b) => { b.hidden = b.dataset.tab !== 'music'; });
+  const retry = h('button', { class: 'btn small', type: 'button', onclick: () => location.reload() }, 'Try again');
+  const text = h('span', {}, 'You’re offline. The Music Studio works on this device and your songs are saved in this browser. Connect again to save online and publish.');
+  $('#offline-note')?.remove();
+  $('#app').before(h('p', { class: 'status offline-note', id: 'offline-note', role: 'status' }, text, ' ', retry));
+  addEventListener('online', () => { text.textContent = 'You’re back online. Reload to sign in and save online (your song is kept).'; retry.textContent = 'Reload'; }, { once: true });
+  openTab('music');
+}
+// fetch() failed without an answer from the server: no internet (or the server is down)
+const isNetworkError = (e) => e instanceof TypeError || !navigator.onLine;
+
 async function showApp() {
   $('#login').hidden = true;
   $('#loading').hidden = false;
   try {
     await loadAll();
   } catch (e) {
+    if (isNetworkError(e)) { showOffline(); return; }
     $('#loading').textContent = e.message;
     return;
   }
@@ -2239,6 +2259,10 @@ $('#tabs').addEventListener('click', (event) => {
       showLogin(response.status === 503 ? data.error : '');
     }
   } catch {
-    showLogin('Could not reach the server.');
+    // offline (opened from the home screen or the saved copy): make music without signing in
+    showOffline();
   }
 }());
+
+// installable + offline Music Studio
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

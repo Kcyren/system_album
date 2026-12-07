@@ -2,6 +2,7 @@
 // and scrolls with the song while you record. Lines are timed by tapping
 // "This line now" (or Enter) while the song plays; untimed lines just follow in order.
 import { L, ic } from './icons.js';
+import { rhymesFor, rhymesOnline } from './rhymes.js';
 
 export function lyricsPanel(app, { project, now, isPlaying, changed, tracks = [] }) {
   const { h, toast } = app;
@@ -49,6 +50,8 @@ export function lyricsPanel(app, { project, now, isPlaying, changed, tracks = []
   function show() {
     area.value = data().text;
     area.hidden = !editing;
+    rhymeBox.hidden = !editing;
+    if (editing && !rhymeFor) { rhymeWord.value = lastWordOfLine(); findRhymes(); }
     prompter.hidden = editing;
     tapBtn.hidden = editing;
     editBtn.replaceChildren(...L(editing ? 'check' : 'edit', editing ? 'Done' : 'Edit lyrics'));
@@ -65,6 +68,56 @@ export function lyricsPanel(app, { project, now, isPlaying, changed, tracks = []
     paint(currentLine(now()));
   }
   area.addEventListener('input', () => { data().text = area.value; changed(); });
+
+  // ---- rhyme helper: rhymes for the last word of the line you're writing
+  const rhymeWord = h('input', { class: 'ms-inline', maxlength: '30', 'aria-label': 'Find rhymes for this word', placeholder: 'a word' });
+  const rhymeOut = h('div', { class: 'ms-rhymes', 'aria-live': 'polite' });
+  const onlineBtn = h('button', { class: 'btn small', type: 'button', title: 'Ask Datamuse, a free online rhyme dictionary (only this one word is sent)' }, L('search', 'More rhymes online'));
+  let rhymeFor = '';
+  const lastWordOfLine = () => {
+    const at = area.selectionStart ?? area.value.length;
+    const sel = area.value.slice(area.selectionStart, area.selectionEnd).trim();
+    if (sel && !/\s/.test(sel)) return sel;
+    const start = area.value.lastIndexOf('\n', at - 1) + 1;
+    let end = area.value.indexOf('\n', at);
+    if (end < 0) end = area.value.length;
+    const line = area.value.slice(start, end);
+    // the line above when this one is still empty (you're looking for its rhyme)
+    const prev = !line.trim() && start > 0 ? area.value.slice(area.value.lastIndexOf('\n', start - 2) + 1, start - 1) : line;
+    return (prev.match(/[a-z']+(?=[^a-z']*$)/i) || [''])[0];
+  };
+  function insertWord(w) {
+    const a = area.selectionStart; const b = area.selectionEnd;
+    const before = area.value.slice(0, a);
+    const pad = before && !/\s$/.test(before) ? ' ' : '';
+    clearTimeout(rhymeTimer);
+    area.setRangeText(pad + w, a, b, 'end');
+    area.focus();
+    data().text = area.value;
+    changed();
+  }
+  function showRhymes({ perfect, near }, online = false) {
+    const chip = (w) => h('button', { class: 'ms-chip', type: 'button', title: 'Put this word in your lyrics (at the cursor)', onclick: () => insertWord(w) }, w);
+    rhymeOut.replaceChildren(
+      ...(perfect.length ? [h('small', { class: 'muted' }, online ? 'Rhymes (online):' : 'Rhymes:'), ...perfect.slice(0, 30).map(chip)] : [h('small', { class: 'muted' }, `No rhymes found for “${rhymeFor}” here${online ? '' : ' — try More rhymes online'}.`)]),
+      ...(near.length ? [h('small', { class: 'muted ms-rhymes-near' }, 'Near (same vowel):'), ...near.slice(0, 16).map(chip)] : []));
+  }
+  function findRhymes(word = rhymeWord.value) {
+    rhymeFor = word.trim().toLowerCase();
+    if (!rhymeFor) { rhymeOut.replaceChildren(h('small', { class: 'muted' }, 'Write a line: rhymes for its last word show here.')); return; }
+    const mine = data().text.match(/[a-z']+/gi) || [];
+    showRhymes(rhymesFor(rhymeFor, mine));
+  }
+  let rhymeTimer = 0;
+  const follow = () => { clearTimeout(rhymeTimer); rhymeTimer = setTimeout(() => { const w = lastWordOfLine(); if (w && w.toLowerCase() !== rhymeFor) { rhymeWord.value = w; findRhymes(w); } }, 250); };
+  for (const ev of ['input', 'click', 'keyup']) area.addEventListener(ev, follow);
+  rhymeWord.addEventListener('input', () => { clearTimeout(rhymeTimer); findRhymes(); }); // your word wins over the line's
+  onlineBtn.addEventListener('click', async () => {
+    if (!rhymeFor) return toast('Type a word first.');
+    onlineBtn.disabled = true;
+    try { showRhymes(await rhymesOnline(rhymeFor), true); } catch { toast('Couldn’t reach the online rhymes — showing the ones on this device.'); } finally { onlineBtn.disabled = false; }
+  });
+  const rhymeBox = h('div', { class: 'ms-rhymebox' }, h('div', { class: 'ms-lyr-tools' }, h('b', { class: 'small' }, 'Rhymes for'), rhymeWord, onlineBtn), rhymeOut);
   const editBtn = h('button', { class: 'btn small', type: 'button', onclick: () => { editing = !editing; show(); } });
 
   // stamp the current playback time on the next line
@@ -87,6 +140,7 @@ export function lyricsPanel(app, { project, now, isPlaying, changed, tracks = []
     h('summary', {}, L('music', 'Lyrics (teleprompter)')),
     h('div', { class: 'ms-lyr-tools' }, editBtn, tapBtn, clearBtn, fromTrack, status),
     area,
+    rhymeBox,
     prompter,
     h('p', { class: 'hint' }, 'Tip: open this while you record — the current line lights up and scrolls with the song. Enter = “This line now”, ↑ ↓ move the line by hand.'));
   if (data().text.trim()) el.open = true;

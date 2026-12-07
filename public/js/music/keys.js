@@ -2,6 +2,7 @@
 // buttons that always fit the key, and recording straight into the song.
 import { audio, liveMaster, INSTRUMENTS, inScale, chordOn, NOTE_NAMES, SCALES, offline, makeOut, instrumentGroups, loadInstrument, isLoaded, spell } from './engine.js';
 import { L, ic, setL } from './icons.js';
+import { knob } from './knob.js';
 
 const KEYMAP = ['a', 'w', 's', 'e', 'd', 'f', 't', 'g', 'y', 'h', 'u', 'j', 'k', 'o', 'l', 'p', ';', "'"];
 const EASY_KEYS = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', "'"];
@@ -193,7 +194,7 @@ export function keysView(app) {
   const keysPanel = h('div', { class: 'panel' },
       h('div', { class: 'ms-transport' }, h('label', {}, L('piano', 'Sound'), instSel), keyNote,
         h('span', { class: 'ms-zoom' }, h('button', { class: 'btn small', type: 'button', onclick: () => octave(-1), title: 'Lower (Z)' }, L('left', 'Lower')), octOut, h('button', { class: 'btn small', type: 'button', onclick: () => octave(1), title: 'Higher (X)' }, L('right', 'Higher'))),
-        h('label', { class: 'ms-slider' }, 'Volume', vol)),
+        knob(vol, { label: 'Volume', reset: 1, size: 40, format: (v) => (v <= 0 ? 'Off' : String(Math.round((v / 1.5) * 100))), help: 'How loud the keyboard plays (and records). 0 = off, 67 = normal, 100 = loudest. Double-click to go back to normal.' })),
       h('div', { class: 'ms-transport' },
         check('onlyKey', 'Only notes in key (no wrong notes)', 'Switches off the keys that don’t fit the song key'),
         check('chordMode', 'One-finger chords', 'Every key plays a full chord that fits the key'),

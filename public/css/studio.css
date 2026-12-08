@@ -1559,3 +1559,6 @@ html.ms-studio-open .toast { z-index: 1100; }
 .ms-settings label > .ms-info, .ms-transport > .ms-info, .ms-volrow > .ms-info { position: static; flex: none; }
 .ms-volrow { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
 .ms-volrow > .ms-info { width: 14px; height: 14px; font-size: 9px; line-height: 12px; }
+
+/* clip being dragged: lifted, follows the pointer smoothly */
+.ms-lane .ms-clip.dragging { z-index: 6; cursor: grabbing; will-change: transform; box-shadow: 0 10px 24px #000a, 0 0 0 2px #ffffffb0; opacity: .96; transition: none; }

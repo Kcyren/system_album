@@ -1460,7 +1460,7 @@ export function songView(app) {
     const sl0 = tl.scrollLeft;
     let lastEv = e;
     const orig = { ...c };
-    const before = JSON.stringify(project);
+    let before = null; // undo copy: taken when the drag really starts, so a tap costs nothing
     const bufDur = bufs.get(c.bufId)?.duration || c.offset + c.dur;
     let moved = false;
     try { el.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
@@ -1473,7 +1473,18 @@ export function songView(app) {
     const wave = el.querySelector('canvas.ms-wave');
     let ghost = null;
     const tip = h('div', { class: 'ms-trimtip', role: 'status' });
-    let raf = 0;
+    let paintRaf = 0;
+    // smooth like a video editor: the clip follows the pointer once per screen frame, and a plain
+    // move only slides the clip on the graphics card (no page re-layout) until you let go
+    const paint = () => {
+      paintRaf = 0;
+      if (edge) {
+        el.style.left = `${c.start * pps}px`;
+        el.style.width = `${c.dur * pps}px`;
+        if (wave) drawClip(wave, c, t.color);
+      } else el.style.transform = `translate3d(${(c.start - orig.start) * pps}px,0,0)`;
+      showTip(lastEv);
+    };
     const showTip = (ev) => {
       if (!tip.isConnected) lane.append(tip);
       const kept = Math.round((c.dur / bufDur) * 100);
@@ -1490,6 +1501,7 @@ export function songView(app) {
       const dx = ev.clientX - x0 + (tl.scrollLeft - sl0);
       if (!moved && Math.abs(dx) < 4) return;
       if (fromScroll !== true) auto.at(ev.clientX);
+      if (!moved) { before = JSON.stringify(project); el.classList.add('dragging'); }
       if (!moved && edge && !c.notes && bufs.has(c.bufId)) {
         const full = h('canvas', { class: 'ms-wave' });
         ghost = h('div', { class: 'ms-ghost', style: `left:${(orig.start - orig.offset) * pps}px;width:${bufDur * pps}px;--c:${t.color}` }, full);
@@ -1506,17 +1518,15 @@ export function songView(app) {
       } else if (edge === 'r') {
         c.dur = Math.min(bufDur - c.offset, Math.max(0.05, sn(orig.start + orig.dur + d, ev) - orig.start));
       } else c.start = Math.max(0, sn(orig.start + d, ev));
-      el.style.left = `${c.start * pps}px`;
-      el.style.width = `${c.dur * pps}px`;
-      if (edge && wave) { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => drawClip(wave, c, t.color)); }
-      showTip(ev);
+      if (!paintRaf) paintRaf = requestAnimationFrame(paint);
     };
     const up = (ev) => {
       auto.stop();
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(paintRaf);
+      el.classList.remove('dragging');
       ghost?.remove();
       tip.remove();
       if (moved) {

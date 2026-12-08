@@ -1633,3 +1633,33 @@ html.ms-studio-open .toast { z-index: 1100; }
 .ms-lamp { flex: none; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #b6ffd1, #23c264 60%, #0d5a2c); box-shadow: 0 0 8px #3dff8e; }
 .ms-miccheck li.warn .ms-lamp { background: radial-gradient(circle at 35% 30%, #fff2b0, #e5b520 60%, #6b5009); box-shadow: 0 0 8px #ffd84a; }
 .ms-miccheck li.bad .ms-lamp { background: radial-gradient(circle at 35% 30%, #ffc0c8, #e0213a 60%, #6a0b17); box-shadow: 0 0 8px #ff3b4f; }
+
+/* meters on studio standard (−48 … 0 dB): green up to −12, yellow to −3, red only near 0 */
+.ms-hmeter::before, .ms-lcd-meter::before { background: linear-gradient(to right, #2fd36b 0 75%, #ffd36b 75% 93.75%, #ff4f4f 93.75%); }
+.ms-vmeter::before { background: linear-gradient(to top, #2fd36b 0 75%, #ffd36b 75% 93.75%, #ff4f4f 93.75%); }
+
+/* Output monitor: a small rack unit (LED ladder, 7-segment style numbers, CLIP lamp) */
+.ms-outmon {
+  display: grid; gap: 4px; padding: 6px 10px 5px; min-width: 250px; border-radius: 6px;
+  background: repeating-linear-gradient(90deg, #ffffff05 0 1px, transparent 1px 3px), linear-gradient(180deg, #2a2d35, #15171c);
+  border: 1px solid #000; box-shadow: inset 0 1px 0 #ffffff1c, 0 2px 6px #0008;
+}
+.om-top { display: flex; align-items: center; gap: 8px; }
+.om-top > small, .om-read small { font: 800 8px/1 system-ui, sans-serif; letter-spacing: .12em; color: #8d95a8; }
+.om-meter { position: relative; flex: 1; height: 10px; border-radius: 2px; background: #050608; border: 1px solid #000; box-shadow: inset 0 2px 3px #000; margin-bottom: 9px; }
+.om-meter::before, .om-led::before { content: ''; position: absolute; inset: 2px; -webkit-mask: repeating-linear-gradient(to right, #000 0 4px, transparent 4px 6px); mask: repeating-linear-gradient(to right, #000 0 4px, transparent 4px 6px); }
+.om-meter::before { background: linear-gradient(to right, #12301f 0 75%, #3a3010 75% 93.75%, #3a1218 93.75%); }
+.om-led { position: absolute; inset: 0; --lvl: 0%; --hold: 0%; }
+.om-led::before { background: linear-gradient(to right, #3dff8e 0 75%, #ffd84a 75% 93.75%, #ff3b4f 93.75%); clip-path: inset(0 calc(100% - var(--lvl)) 0 0); filter: drop-shadow(0 0 3px #3dff8e88); }
+.om-led::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--hold); width: 2px; background: #fff; box-shadow: 0 0 4px #fff; }
+.om-scale { position: absolute; left: 0; right: 0; top: 11px; height: 9px; pointer-events: none; }
+.om-scale em { position: absolute; transform: translateX(-50%); font: 600 8px/1 system-ui, sans-serif; font-style: normal; color: #6f7890; }
+.om-scale em:first-child { transform: none; } .om-scale em:last-child { transform: translateX(-100%); }
+.om-clip { flex: none; cursor: pointer; font: 800 8px/1 system-ui, sans-serif; letter-spacing: .08em; padding: 3px 5px; border-radius: 3px; color: #5a2028; background: #2a0d12; border: 1px solid #000; }
+.om-clip.on { color: #fff; background: radial-gradient(circle at 40% 35%, #ff7b88, #d0142b); box-shadow: 0 0 10px #ff3b4f; }
+.om-read { display: flex; align-items: baseline; gap: 10px; }
+.om-read > span:not(.om-word) { display: inline-flex; align-items: baseline; gap: 4px; }
+.om-read b { font: 700 13px/1 ui-monospace, 'Cascadia Mono', Consolas, monospace; color: #7fe0a6; text-shadow: 0 0 6px #36d07a66; min-width: 38px; text-align: right; }
+.om-word { margin-left: auto; font-size: 11px; font-weight: 700; color: #8d95a8; white-space: nowrap; }
+.om-word.ok { color: #7dffb0; } .om-word.warn { color: #ffd84a; } .om-word.bad { color: #ff8091; }
+@media (max-width: 700px) { .ms-outmon { min-width: 0; flex: 1 1 100%; } }

@@ -86,6 +86,7 @@ export function makeOut(ctx) {
   safety.curve = curve;
   safety.oversample = '2x';
   input.connect(comp).connect(safety).connect(ctx.destination);
+  input.comp = comp; // the output monitor shows how hard this safety limiter is working
   return input;
 }
 

@@ -53,6 +53,7 @@ const GUIDE = {
   master: 'Volume of the WHOLE song (all tracks together). Keep its meter out of the red, or the song will crackle. Double-click = back to 0 dB.',
   eq: 'EQ = tone. It makes a sound brighter, warmer or deeper without making it louder overall. 0 dB = unchanged.',
   fx: 'Effects that add space (reverb, echo) and control how steady (comp) or bouncy (pump) the track is. 0% = off.',
+  outmon: 'Shows what goes to your speakers. PEAK: the loudest moment in dB — keep it under −3 (green / yellow). LUFS: how loud it feels — about −14 is the streaming standard (Spotify, YouTube); −10 is very loud. LIMIT: how much the safety limiter is turning the mix down (0 = not at all; past −3 it starts to sound squashed). Your speakers are always protected by the limiter, so it can never blast. Too hot? Lower the Master, or press Fix levels. CLIP lights up if the mix went over 0 dB — click it to reset.',
   trackVol: 'How loud this track is in the song. 0 = off, 67 = normal, 100 = loudest. Slide right = louder. Double-click = back to normal. The same volume is the fader in the Mixer.',
   snap: 'Snap ON: when you drag a clip it jumps to the nearest beat, so it is always in time. Snap OFF: place clips anywhere (good for fixing a voice that is a little late). Hold Shift while dragging to flip it for one move.',
   mixer: 'Opens the mixer: one column per track, like a real mixing desk. There you set each track’s volume, left / right, EQ and effects, and mute or solo tracks.',
@@ -445,6 +446,12 @@ export function songView(app) {
     masterMeter.fftSize = 1024;
     bus.connect(masterMeter);
     meters.set('master', masterMeter);
+    // loudness (LUFS) like streaming services measure it: K-weighting = a treble lift + a deep low cut
+    const kShelf = ctx.createBiquadFilter(); kShelf.type = 'highshelf'; kShelf.frequency.value = 1500; kShelf.gain.value = 4;
+    const kLow = ctx.createBiquadFilter(); kLow.type = 'highpass'; kLow.frequency.value = 38; kLow.Q.value = 0.5;
+    const kAn = ctx.createAnalyser(); kAn.fftSize = 2048;
+    bus.connect(kShelf).connect(kLow).connect(kAn);
+    meters.set('loud', kAn);
     const clickBus = ctx.createGain();
     clickBus.gain.value = 0.7;
     clickBus.connect(bus);
@@ -466,6 +473,7 @@ export function songView(app) {
     live = null;
     for (const hk of playHooks) hk.stop?.();
     showMeters(null);
+    outMon.update(null);
     setL(playBtn, 'play', 'Play');
     app.lp?.refresh();
     drawPlayhead();
@@ -493,6 +501,7 @@ export function songView(app) {
     }
     drawPlayhead(t);
     showMeters(live.meters);
+    outMon.update(live.meters);
     if (rec?.el) rec.el.style.width = `${Math.max(2, (rec.loop ? Math.min(t - rec.punch, rec.loop.b - rec.loop.a) : t - rec.punch) * pps)}px`;
     raf = requestAnimationFrame(tick);
   }
@@ -1156,9 +1165,112 @@ export function songView(app) {
     render();
     tl.scrollLeft = HEAD + t * pps - x;
   };
+  // ---- Output monitor: what actually goes to your speakers / headphones, like a hardware unit.
+  // PEAK (dBFS) · LOUDNESS (LUFS, streaming target about −14) · LIMIT (how much the safety limiter
+  // is turning down). The speakers are always protected by that limiter; this shows when to turn down.
+  const outMon = (() => {
+    const bar = h('i', { class: 'om-led' });
+    const lamp = h('span', { class: 'om-clip', title: 'Lights up if the mix went over 0 dB. Click to reset.' }, 'CLIP');
+    const peakN = h('b', {}, '—'); const loudN = h('b', {}, '—'); const limN = h('b', {}, '0');
+    const word = h('span', { class: 'om-word' }, 'Press play');
+    const buf = new Float32Array(2048);
+    let held = -96; let heldAt = 0; let ms = 0; let last = 0; let over = false; let shown = 0;
+    lamp.addEventListener('click', () => { over = false; lamp.classList.remove('on'); });
+    const pct = (d) => Math.max(0, Math.min(100, ((d + 48) / 48) * 100));
+    const el = h('div', { class: 'ms-outmon', title: 'Output monitor: green = good, yellow = loud, red = too loud. Your speakers are protected by a safety limiter.' },
+      h('div', { class: 'om-top' }, h('small', {}, 'OUTPUT'), h('span', { class: 'om-meter' }, bar, h('span', { class: 'om-scale', 'aria-hidden': 'true' }, ...[-48, -24, -12, -6, -3, 0].map((d) => h('em', { style: `left:${pct(d)}%` }, String(d))))), lamp),
+      h('div', { class: 'om-read' }, h('span', {}, h('small', {}, 'PEAK'), peakN), h('span', {}, h('small', {}, 'LUFS'), loudN), h('span', {}, h('small', {}, 'LIMIT'), limN), word));
+    function update(meters) {
+      const an = meters?.get('master'); const k = meters?.get('loud');
+      if (!an) { bar.style.setProperty('--lvl', '0%'); bar.style.setProperty('--hold', '0%'); held = -96; ms = 0; last = 0; if (word.textContent !== 'Press play') { word.textContent = 'Press play'; word.className = 'om-word'; peakN.textContent = '—'; loudN.textContent = '—'; limN.textContent = '0'; } return; }
+      const d = buf.subarray(0, an.fftSize); an.getFloatTimeDomainData(d);
+      let p = 0; for (let i = 0; i < d.length; i += 1) { const v = Math.abs(d[i]); if (v > p) p = v; }
+      const db = 20 * Math.log10(p || 1e-6);
+      const t = performance.now();
+      if (db >= held) { held = db; heldAt = t; } else if (t - heldAt > 1500) held = Math.max(db, held - 0.5);
+      if (p >= 1) { over = true; lamp.classList.add('on'); }
+      // short-term loudness: the K-weighted power, smoothed over about 3 seconds
+      if (k) {
+        const kd = buf.subarray(0, k.fftSize); k.getFloatTimeDomainData(kd);
+        let s = 0; for (let i = 0; i < kd.length; i += 1) s += kd[i] * kd[i];
+        const dt = last ? Math.min(0.25, (t - last) / 1000) : 0.016; last = t;
+        ms += ((s / kd.length) - ms) * (dt / 3);
+      }
+      bar.style.setProperty('--lvl', `${pct(db)}%`);
+      bar.style.setProperty('--hold', `${pct(held)}%`);
+      if (t - shown < 200) return; // numbers 5× a second: easy to read
+      shown = t;
+      const lufs = ms > 1e-10 ? -0.691 + 10 * Math.log10(ms) + 3.01 : -99;
+      const red = liveMaster().comp?.reduction || 0;
+      peakN.textContent = held < -90 ? '—' : held.toFixed(1);
+      loudN.textContent = lufs < -70 ? '—' : lufs.toFixed(1);
+      limN.textContent = red < -0.3 ? red.toFixed(1) : '0';
+      const [w, cls] = over || held > -1 || red < -6 ? ['Too hot — turn the Master down', 'bad']
+        : red < -2.5 || held > -3 ? ['Loud — limiter is squeezing it', 'warn']
+          : held < -24 ? ['Quiet — turn up or press Fix levels', 'warn']
+            : ['Good level ✓', 'ok'];
+      if (word.textContent !== w) { word.textContent = w; word.className = `om-word ${cls}`; }
+    }
+    return { el, update };
+  })();
+
+  // ---- Fix levels: measures every track and sets the volumes so each sits at a healthy level
+  // (vocals a little on top), the mix peaks with headroom and nothing has to be dragged to "Low".
+  async function autoLevel(btn) {
+    const used = project.tracks.filter((t) => t.clips.length && !t.mute);
+    if (!used.length) return toast('Add or record something first.');
+    btn.disabled = true;
+    try {
+      await Promise.all(used.map((t) => prepare(t)));
+      await loadRooms(usedRooms(), 44100);
+      const from = Math.max(0, Math.min(...used.flatMap((t) => t.clips.map((c) => c.start))));
+      const len = Math.min(150, songEnd() - from) + 1; // up to 2½ minutes is plenty to judge
+      const res = [];
+      for (let i = 0; i < used.length; i += 1) {
+        const t = used[i];
+        exportNote.textContent = `Measuring ${t.name} (${i + 1} of ${used.length})…`;
+        const ctx = offline(len, 44100);
+        buildGraph(ctx, ctx.destination, from, 0, t.id);
+        const out = await ctx.startRendering();
+        // loudness of the parts where the track plays (100 ms windows above −50 dB), and its peak
+        const L = out.getChannelData(0); const R = out.getChannelData(1);
+        const win = 4410; let pow = 0; let wins = 0; let peak = 0;
+        for (let s = 0; s + win <= L.length; s += win) {
+          let e = 0;
+          for (let j = s; j < s + win; j += 1) { const v = (L[j] + R[j]) / 2; e += v * v; const a = Math.max(Math.abs(L[j]), Math.abs(R[j])); if (a > peak) peak = a; }
+          e /= win;
+          if (e > 1e-5) { pow += e; wins += 1; }
+        }
+        if (!wins) continue;
+        res.push({ t, rms: 10 * Math.log10(pow / wins), peak: 20 * Math.log10(peak || 1e-6) });
+      }
+      if (!res.length) return toast('Nothing loud enough to measure.');
+      remember('Fix levels');
+      const target = (t) => (t.kind === 'voice' ? -17 : t.kind === 'beat' ? -19 : -21); // lead vocal on top
+      let sum = 0;
+      for (const r of res) {
+        const v0 = r.t.vol ?? 1;
+        let change = target(r.t) - r.rms;
+        change = Math.min(change, -5 - r.peak); // keep each track's peaks below −5 dB
+        const v = Math.max(0.05, Math.min(1.5, v0 * 10 ** (change / 20)));
+        r.t.vol = Math.round(v * 100) / 100;
+        sum += 10 ** ((r.rms + 20 * Math.log10(v / v0)) / 10);
+      }
+      // master: the whole mix around −15 dB average, so it's full but has room before the limiter
+      const mix = 10 * Math.log10(sum);
+      project.master = Math.round(Math.max(0.3, Math.min(1.2, 10 ** ((-15 - mix) / 20))) * 100) / 100;
+      save();
+      render();
+      if (!mixBox.hidden) renderMixer();
+      if (live && !rec) play(now());
+      toast(`Levels fixed for ${res.length} track${res.length > 1 ? 's' : ''}: vocals on top, everything in the green, master ${Math.round((project.master / 1.5) * 100)}. Undo (Ctrl+Z) if you liked it before.`);
+    } catch (e) { toast(`Couldn’t fix levels: ${e.message}`); } finally { exportNote.textContent = ''; btn.disabled = false; }
+  }
+  const levelBtn = tbtn(L('sliders', 'Fix levels'), 'Measures every track and sets all the volumes for you: vocals on top, every meter in the green, the mix loud but never clipping (Undo puts it back)', (e) => autoLevel(e.currentTarget));
+
   const transport = h('div', { class: 'ms-transport' },
     tbtn(L('skipback'), 'Back to start (Home)', () => { pos = 0; if (live) play(0); drawPlayhead(); tl.scrollLeft = 0; }),
-    playBtn, recBtn, timeOut, lcd,
+    playBtn, recBtn, timeOut, lcd, outMon.el, levelBtn, info('Output monitor', GUIDE.outmon),
     h('span', { class: 'ms-sep' }),
     tbtn(L('undo'), 'Undo (Ctrl+Z)', () => undo()), tbtn(L('redo'), 'Redo (Ctrl+Y)', () => redo()),
     tbtn(L('reset', 'History'), 'See every change you made and go back to any of them (H)', () => showHistory()),

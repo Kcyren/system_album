@@ -2,8 +2,9 @@
 // a bass line, the arrangement (Intro / Verse / Hook…), a mix with sidechain pump,
 // and an empty vocal track with the right voice sound and auto-tune.
 import { progressionNotes } from './chords.js';
-import { L } from './icons.js';
-import { BEAT_COUNT, beatInfo, buildEmoBeat } from './emotrap.js';
+import { L, setL } from './icons.js';
+import { BEAT_COUNT, beatInfo, buildEmoBeat, renderPreview } from './emotrap.js';
+import { audio, liveMaster } from './engine.js';
 
 // key: 0 = C … 11 = B. beat: a Beat maker style. chords: scale degrees, one per bar.
 export const TEMPLATES = {
@@ -168,8 +169,42 @@ export function templatesPanel(app, { onDone } = {}) {
       h('span', { class: 'tp-tags' }, h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
       h('small', {}, i.plan.map(([s, b]) => `${s} ${b}`).join(' · ') + ' bars'));
   };
-  const go = (d) => { num = ((num - 1 + d + BEAT_COUNT) % BEAT_COUNT) + 1; showBeat(); };
-  numIn.addEventListener('change', () => { num = Math.min(BEAT_COUNT, Math.max(1, Math.round(Number(numIn.value)) || 1)); showBeat(); });
+  // ---- Listen: hear the hook before building (while it plays, changing the number plays the new one)
+  let player = null; // { src, n }
+  let want = 0; // the beat a Listen was last asked for (a slow render of an older one is dropped)
+  const listenBtn = h('button', { type: 'button', class: 'btn small emo-listen', title: 'Hear the hook of this beat (about 25 s)' }, L('play', 'Listen'));
+  const setListen = (state) => {
+    listenBtn.classList.toggle('on', state === 'play');
+    listenBtn.disabled = state === 'load';
+    if (state === 'play') setL(listenBtn, 'stop', 'Stop'); else if (state === 'load') setL(listenBtn, 'headphones', 'Loading…'); else setL(listenBtn, 'play', 'Listen');
+  };
+  function stopListen() {
+    want = 0;
+    if (player) { try { player.src.stop(); } catch { /* ended */ } player = null; }
+    setListen('idle');
+  }
+  async function listen() {
+    const n = num;
+    want = n;
+    if (player) { try { player.src.stop(); } catch { /* ended */ } player = null; }
+    app.song?.stop?.(); // not on top of the song
+    setListen('load');
+    try {
+      const buf = await renderPreview(n);
+      if (want !== n) return;
+      const ctx = audio();
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(liveMaster());
+      src.onended = () => { if (player?.src === src) { player = null; setListen('idle'); } };
+      src.start();
+      player = { src, n };
+      setListen('play');
+    } catch (e) { setListen('idle'); toast(`Couldn’t play the preview: ${e.message}`); }
+  }
+  listenBtn.addEventListener('click', () => (player || listenBtn.disabled ? stopListen() : listen()));
+  const go = (d) => { num = ((num - 1 + d + BEAT_COUNT) % BEAT_COUNT) + 1; showBeat(); if (player) listen(); };
+  numIn.addEventListener('change', () => { num = Math.min(BEAT_COUNT, Math.max(1, Math.round(Number(numIn.value)) || 1)); showBeat(); if (player) listen(); });
   async function buildBeat() {
     if (busy) return;
     const song = app.song;
@@ -179,6 +214,7 @@ export function templatesPanel(app, { onDone } = {}) {
       if (!confirm(online ? `Start a new song on beat #${num} “${info.name}”? Your current song stays saved in My songs.` : `Start a new song on beat #${num}? This replaces the song in this browser (it isn’t saved online). Download it first if you want to keep it.`)) return;
       if (online) await app.saveOnline?.().catch(() => {});
     }
+    stopListen();
     busy = true;
     el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     try {
@@ -201,7 +237,8 @@ export function templatesPanel(app, { onDone } = {}) {
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Previous beat', onclick: () => go(-1) }, L('left')),
       numIn,
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Next beat', onclick: () => go(1) }, L('right')),
-      h('button', { type: 'button', class: 'btn small', title: 'A random beat', onclick: () => { num = 1 + Math.floor(Math.random() * BEAT_COUNT); showBeat(); } }, L('dice', 'Random')),
+      h('button', { type: 'button', class: 'btn small', title: 'A random beat', onclick: () => { num = 1 + Math.floor(Math.random() * BEAT_COUNT); showBeat(); if (player) listen(); } }, L('dice', 'Random')),
+      listenBtn,
       card,
       h('button', { type: 'button', class: 'btn small primary', onclick: buildBeat }, L('plus', 'Build this beat'))));
 
@@ -217,13 +254,13 @@ export function templatesPanel(app, { onDone } = {}) {
 
   el.append(
     h('div', { class: 'ch-head' }, h('b', {}, L('layers', 'Start from a template')),
-      h('button', { type: 'button', class: 'btn small', title: 'Close', onclick: () => { el.hidden = true; } }, L('x'))),
+      h('button', { type: 'button', class: 'btn small', title: 'Close', onclick: () => { el.hidden = true; stopListen(); } }, L('x'))),
     h('p', { class: 'hint' }, 'A full song skeleton in one click: drums, chords, bass, the arrangement (Intro, Hook, Verse…), a mix with sidechain pump and a vocal track set up for the style. Change anything afterwards.'),
     emo,
     h('div', { class: 'tp-grid' }, ...cards),
     status);
   return {
     el,
-    toggle(show = el.hidden) { el.hidden = !show; if (show) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); },
+    toggle(show = el.hidden) { el.hidden = !show; if (!show) stopListen(); if (show) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); },
   };
 }

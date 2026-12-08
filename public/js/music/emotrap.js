@@ -3,6 +3,7 @@
 // 3 minutes with a full arrangement. Nothing is stored: beat #N is generated from its number, so
 // the same number always gives the same beat, and every part lands in the song as editable notes.
 import { progressionNotes } from './chords.js';
+import { offline, makeOut, INSTRUMENTS, loadInstrument, playPad } from './engine.js';
 
 export const BEAT_COUNT = 1000;
 const FIRST_SET = 500; // beats #1–500 keep exactly the sound they always had; #501+ also use the extra lists below
@@ -160,6 +161,55 @@ function hookMelody(info, bars, r, beat) {
     });
   }
   return out;
+}
+
+// a short listen before building: one hook (8 bars ≈ 12–15 s, played twice) with every part,
+// rendered to audio in the background (cached, so going back to a beat is instant)
+const previews = new Map();
+export async function renderPreview(n) {
+  if (previews.has(n)) return previews.get(n);
+  const info = beatInfo(n);
+  const r = rng(info.seed);
+  const beat = 60 / info.bpm;
+  const bars = 8;
+  const parts = [];
+  const opts = { key: info.key, scale: 'minor', bpm: info.bpm, pattern: info.pattern, rate: info.rate, octaves: info.vibe.power ? 1 : 2 };
+  let main;
+  if (info.vibe.power) {
+    main = [];
+    for (let b = 0; b < bars; b += 1) {
+      const root = scaleNote(info.key, info.prog[b % info.prog.length], 3);
+      for (let e = 0; e < 8; e += 1) for (const m of [root, root + 7, root + 12]) main.push({ m, t: (b * 4 + e / 2) * beat, d: beat * 0.42, v: e % 2 ? 0.6 : 0.78 });
+    }
+  } else main = progressionNotes(info.prog, { ...opts, bars }).notes;
+  parts.push({ inst: info.vibe.main, notes: main, vol: 0.62 });
+  if (info.vibe.pad) parts.push({ inst: info.vibe.pad, notes: progressionNotes(info.prog, { ...opts, pattern: 'block', bars }).notes.map((x) => ({ ...x, m: x.m + 12, v: 0.5 })), vol: 0.3 });
+  parts.push({ inst: 'pads', notes: drumNotes(info, 'Hook', bars, r, beat), vol: 0.85 });
+  parts.push({ inst: 'pads', notes: bassNotes(info, 'Hook', bars + 1, r, beat, 0).filter((x) => x.t < bars * 4 * beat), vol: 0.8 });
+  parts.push({ inst: info.vibe.lead, notes: hookMelody(info, bars, r, beat), vol: 0.36 });
+  const job = (async () => {
+    for (const p of parts) { const sid = INSTRUMENTS[p.inst]?.sampled; if (sid) await loadInstrument(sid).catch(() => {}); }
+    const len = bars * 4 * beat;
+    const ctx = offline(len * 2 + 1.5);
+    const out = makeOut(ctx);
+    for (const p of parts) {
+      const g = ctx.createGain();
+      g.gain.value = p.vol;
+      g.connect(out);
+      for (let rep = 0; rep < 2; rep += 1) {
+        for (const x of p.notes) {
+          const t = x.t + rep * len;
+          if (p.inst === 'pads') playPad(ctx, g, t, x.m, null, { vel: x.v ?? 1, ...(x.o || {}) });
+          else (INSTRUMENTS[p.inst] || INSTRUMENTS.piano).on(ctx, g, t, x.m, x.v ?? 0.8).stop(t + x.d);
+        }
+      }
+    }
+    return ctx.startRendering();
+  })();
+  previews.set(n, job);
+  job.catch(() => previews.delete(n));
+  if (previews.size > 12) previews.delete(previews.keys().next().value); // keep memory small
+  return job;
 }
 
 // builds beat #n into a new song (song = app.song, set = app.set); say(text) shows progress

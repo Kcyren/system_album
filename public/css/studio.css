@@ -1685,3 +1685,4 @@ html.ms-studio-open .toast { z-index: 1100; }
 .emo-num { width: 76px; text-align: center; font-weight: 800; }
 .emo-card { flex: 1 1 260px; display: grid; gap: 3px; min-width: 0; }
 .emo-card small { color: #aab3c7; }
+.emo-listen.on { background: #36d07a; color: #0c1a12; border-color: #36d07a; }

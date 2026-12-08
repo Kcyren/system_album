@@ -254,6 +254,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
 
 // ------------------------------------------------------------ microphone
 // One shared microphone with input gain, a level meter and optional monitoring.
+const IFACE = /focusrite|scarlett|analogue|analog 1|audio interface|usb audio codec|clarett|vocaster/i; // audio interfaces
 function micManager(app) {
   const m = {
     stream: null,
@@ -266,17 +267,33 @@ function micManager(app) {
       if (this.stream?.active) return true;
       if (!navigator.mediaDevices?.getUserMedia) { app.toast('This browser cannot use a microphone.'); return false; }
       const ctx = audio();
+      // no mic chosen yet and a Focusrite / Scarlett is plugged in: use it (names are known once allowed)
+      if (!app.settings.micId && !app.settings.micPicked) { const fr = (await this.devices()).find((d) => IFACE.test(d.label)); if (fr) app.set({ micId: fr.deviceId, micAuto: true }); }
+      const want = (id) => ({
+        audio: {
+          deviceId: id ? { exact: id } : undefined, // exactly the mic you picked, never a different one
+          // raw, clear voice: the browser's phone-call filters (echo / noise / auto-volume) are all off
+          echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+          channelCount: { ideal: 2 }, // an interface like a Scarlett sends Input 1 and Input 2 separately
+          sampleSize: { ideal: 24 },
+          latency: 0,
+        },
+      });
       try {
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            deviceId: app.settings.micId ? { ideal: app.settings.micId } : undefined,
-            // raw, clear voice: the browser's phone-call filters (echo / noise / auto-volume) are all off
-            echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-            channelCount: { ideal: 2 }, // an interface like a Scarlett sends Input 1 and Input 2 separately
-            sampleSize: { ideal: 24 },
-            latency: 0,
-          },
-        }).catch(() => openMic());
+        this.stream = await navigator.mediaDevices.getUserMedia(want(app.settings.micId)).catch((e) => {
+          if (e?.name === 'NotAllowedError' || !app.settings.micId) throw e;
+          app.toast('The microphone you picked isn’t plugged in — using the default one for now.');
+          return navigator.mediaDevices.getUserMedia(want(''));
+        }).catch((e) => { if (e?.name === 'NotAllowedError') throw e; return openMic(); });
+        // first time allowed: the names are known now, so a plugged-in Scarlett can be picked
+        if (!app.settings.micId && !app.settings.micPicked) {
+          const fr = (await this.devices()).find((d) => IFACE.test(d.label));
+          if (fr && this.stream.getAudioTracks()[0]?.getSettings?.().deviceId !== fr.deviceId) {
+            this.stream.getTracks().forEach((t) => t.stop());
+            app.set({ micId: fr.deviceId, micAuto: true });
+            this.stream = await navigator.mediaDevices.getUserMedia(want(fr.deviceId));
+          }
+        }
       } catch {
         app.toast('Microphone blocked. Allow it in the address bar (lock / microphone icon) and try again.');
         return false;
@@ -298,6 +315,14 @@ function micManager(app) {
       this.input.connect(this.analyser);
       // Scarlett / Focusrite found: keep recordings raw (no clean-up) unless you chose otherwise
       const label = this.stream.getAudioTracks()[0]?.label || '';
+      if (app.settings.micAuto && IFACE.test(label)) { app.set({ micAuto: false }); app.toast(`Using your audio interface: “${label}”.`); }
+      // and play through it too (headphones / monitors on the Scarlett), unless you picked an output
+      if (IFACE.test(label) && !app.settings.outId && canPickOutput()) {
+        try {
+          const out = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications' && IFACE.test(d.label));
+          if (out) { await setOutput(out.deviceId); app.set({ outId: out.deviceId }); }
+        } catch { /* keep the default output */ }
+      }
       if (/scarlett|focusrite/i.test(label) && !app.settings.cleanUpChosen && app.settings.cleanUp) {
         app.set({ cleanUp: false });
         app.toast('Scarlett found: your recordings stay raw and clear (no automatic clean-up), ready for your DAW.');
@@ -365,11 +390,17 @@ function micManager(app) {
       this.input.connect(target);
       this.monitorNodes = target;
     },
+    // real microphones only (Windows also lists "Default" and "Communications" copies of the same one)
     async devices() {
-      try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch { return []; }
+      try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch { return []; }
+    },
+    // how late you hear yourself when monitoring through the computer (input + processing + output)
+    monitorDelayMs() {
+      const ctx = audio();
+      return Math.round(((ctx.baseLatency || 0.01) + (ctx.outputLatency || 0.02) + this.inputLatency()) * 1000);
     },
     async switchTo(id) {
-      app.set({ micId: id });
+      app.set({ micId: id, micPicked: true, micAuto: false }); // your choice wins over the automatic Scarlett pick
       this.close();
       return this.ensure();
     },
@@ -425,8 +456,10 @@ export function micPanel(app, { compact = false } = {}) {
 
   async function fillDevices() {
     const list = await app.mic.devices();
-    devSel.replaceChildren(h('option', { value: '' }, 'Default microphone'), ...list.map((d, i) => h('option', { value: d.deviceId }, d.label || `Microphone ${i + 1}`)));
-    devSel.value = app.settings.micId || '';
+    const named = list.some((d) => d.label);
+    devSel.replaceChildren(h('option', { value: '' }, named ? 'Default microphone (Windows setting)' : 'Default microphone — click to see all'),
+      ...list.map((d, i) => h('option', { value: d.deviceId }, d.label ? `${IFACE.test(d.label) ? '★ ' : ''}${d.label}${IFACE.test(d.label) ? ' — audio interface' : ''}` : `Microphone ${i + 1}`)));
+    devSel.value = list.some((d) => d.deviceId === app.settings.micId) ? app.settings.micId : '';
     if (outSel) {
       let outs = [];
       try { outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch { /* none */ }
@@ -434,7 +467,17 @@ export function micPanel(app, { compact = false } = {}) {
       outSel.value = app.settings.outId || '';
     }
   }
-  devSel.addEventListener('change', async () => { await app.mic.switchTo(devSel.value); });
+  devSel.addEventListener('change', async () => { await app.mic.switchTo(devSel.value); fillDevices(); loop(); });
+  // the names only show once the mic is allowed: opening the list asks once, then shows every mic
+  let asking = false;
+  devSel.addEventListener('pointerdown', async (e) => {
+    if (asking || [...devSel.options].some((o) => o.value && !/^Microphone d+$/.test(o.textContent))) return;
+    e.preventDefault();
+    asking = true;
+    try { if (await app.mic.ensure()) { await fillDevices(); loop(); devSel.focus(); try { devSel.showPicker?.(); } catch { /* not supported */ } } } finally { asking = false; }
+  });
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (el.isConnected) fillDevices(); });
+  fillDevices();
   startBtn.addEventListener('click', async () => {
     if (await app.mic.ensure()) { fillDevices(); loop(); }
   });
@@ -465,7 +508,11 @@ export function micPanel(app, { compact = false } = {}) {
           : held > -18 ? [`Peak ${n} · good level ✓`, 'ok']
             : held > -32 ? [`Peak ${n} · a bit quiet: more gain or closer`, '']
               : [`Peak ${n} · very quiet: raise the gain`, 'warn'];
-      if (txt !== lastNote) { lastNote = txt; note.textContent = txt; note.className = `ms-meter-note ${cls}`; desc.textContent = app.mic.describe(); }
+      if (txt !== lastNote) {
+        lastNote = txt; note.textContent = txt; note.className = `ms-meter-note ${cls}`;
+        const ms = app.mic.monitorDelayMs();
+        desc.textContent = `${app.mic.stream.getAudioTracks()[0]?.label || 'Mic'} · ${app.mic.describe()} · hear-myself delay ≈ ${ms} ms${ms > 30 ? ' (for zero delay use the Scarlett’s Direct Monitor)' : ''}`;
+      }
     } else { note.textContent = 'Mic off'; lastNote = ''; desc.textContent = ''; wasOn = false; meter.style.setProperty('--lvl', '0%'); meter.style.setProperty('--hold', '0%'); }
     if (el.isConnected) raf = requestAnimationFrame(loop);
   }

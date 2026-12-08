@@ -1691,3 +1691,9 @@ html.ms-studio-open .toast { z-index: 1100; }
 .fb-shelf li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fb-shelf-name { flex: 1 1 240px; min-width: 0; display: grid; }
 .fb-shelf-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emo-kitwrap summary { cursor: pointer; font-weight: 700; }
+.emo-kit { display: flex; flex-wrap: wrap; gap: 8px; }
+.emo-slot { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: #0d1222; border: 1px solid #ffffff14; }
+.emo-slot small { color: #8d95a8; }
+.emo-slot.own { border-color: #36d07a; }
+.emo-slot.own small { color: #7dffb0; }

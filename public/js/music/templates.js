@@ -3,8 +3,8 @@
 // and an empty vocal track with the right voice sound and auto-tune.
 import { progressionNotes } from './chords.js';
 import { L, setL } from './icons.js';
-import { BEAT_COUNT, SLOW_FROM, beatInfo, buildEmoBeat, renderPreview } from './emotrap.js';
-import { audio, liveMaster } from './engine.js';
+import { BEAT_COUNT, SETS, KIT, beatInfo, buildEmoBeat, renderPreview, clearPreviews } from './emotrap.js';
+import { audio, liveMaster, store, bufferToStore } from './engine.js';
 
 // key: 0 = C … 11 = B. beat: a Beat maker style. chords: scale degrees, one per bar.
 export const TEMPLATES = {
@@ -166,7 +166,7 @@ export function templatesPanel(app, { onDone } = {}) {
     try { localStorage.setItem('sa_emo_n', String(num)); } catch { /* fine */ }
     card.replaceChildren(
       h('b', {}, `#${num} · ${i.name}`),
-      h('span', { class: 'tp-tags' }, h('em', {}, i.slow ? 'Slow' : 'Fast'), h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
+      h('span', { class: 'tp-tags' }, h('em', {}, setOf(num).name), h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
       h('small', {}, i.plan.map(([s, b]) => `${s} ${b}`).join(' · ') + ' bars'));
   };
   // ---- Listen: hear the hook before building (while it plays, changing the number plays the new one)
@@ -190,7 +190,7 @@ export function templatesPanel(app, { onDone } = {}) {
     app.song?.stop?.(); // not on top of the song
     setListen('load');
     try {
-      const buf = await renderPreview(n);
+      const buf = await renderPreview(n, app.customPads);
       if (want !== n) return;
       const ctx = audio();
       const src = ctx.createBufferSource();
@@ -203,6 +203,41 @@ export function templatesPanel(app, { onDone } = {}) {
     } catch (e) { setListen('idle'); toast(`Couldn’t play the preview: ${e.message}`); }
   }
   listenBtn.addEventListener('click', () => (player || listenBtn.disabled ? stopListen() : listen()));
+  const setOf = (n) => SETS.find((s) => n >= s.from && n <= s.to) || SETS[0];
+
+  // ---- My drum kit: your own one-shot samples (e.g. a free trap drum kit from a producer) replace
+  // the beat machine's kick / snare / clap / hats. Kept in this browser; used in Listen and Build.
+  const kitSlots = [['kick', 'Kick'], ['snare', 'Snare'], ['clap', 'Clap'], ['hat', 'Hi-hat'], ['open', 'Open hat']];
+  const kitBox = h('div', { class: 'emo-kit' });
+  function drawKit() {
+    kitBox.replaceChildren(...kitSlots.map(([k, label]) => {
+      const i = KIT[k];
+      const own = app.customPads.has(i);
+      const pickIn = h('input', { type: 'file', accept: 'audio/*', hidden: true });
+      pickIn.addEventListener('change', async () => {
+        const f = pickIn.files[0];
+        if (!f) return;
+        try {
+          const buf = await audio().decodeAudioData(await f.arrayBuffer());
+          app.customPads.set(i, buf);
+          await store(`pad:${i}`, bufferToStore(buf));
+          clearPreviews();
+          toast(`${label}: “${f.name}” is now used in every beat.`);
+        } catch { toast('That file couldn’t be read. Use a WAV or MP3 one-shot.'); }
+        drawKit();
+      });
+      return h('span', { class: `emo-slot${own ? ' own' : ''}` },
+        h('b', {}, label), h('small', {}, own ? 'your sound' : 'studio sound'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => pickIn.click() }, L('import', own ? 'Change' : 'Load')),
+        own ? h('button', { type: 'button', class: 'btn small', title: 'Back to the studio sound', onclick: async () => { app.customPads.delete(i); await store(`pad:${i}`, undefined); clearPreviews(); drawKit(); } }, L('reset')) : null,
+        pickIn);
+    }));
+  }
+  drawKit();
+  const kitPanel = h('details', { class: 'emo-kitwrap' },
+    h('summary', {}, L('drum', 'My drum kit — use your own drum samples')),
+    h('p', { class: 'hint' }, 'Got a drum kit (many producers give free trap kits that are royalty-free)? Load its kick, snare, clap and hi-hats here, one sound each (a short WAV / MP3). Every beat — Listen and Build — then uses your drums. They stay in this browser. The 808 stays the studio’s, so it can follow the chords and glide.'),
+    kitBox);
   const go = (d) => { num = ((num - 1 + d + BEAT_COUNT) % BEAT_COUNT) + 1; showBeat(); if (player) listen(); };
   numIn.addEventListener('change', () => { num = Math.min(BEAT_COUNT, Math.max(1, Math.round(Number(numIn.value)) || 1)); showBeat(); if (player) listen(); });
   async function buildBeat() {
@@ -232,18 +267,18 @@ export function templatesPanel(app, { onDone } = {}) {
   }
   showBeat();
   const emo = h('div', { class: 'emo' },
-    h('div', { class: 'emo-head' }, h('b', {}, L('music', `Emo trap beat machine · ${BEAT_COUNT} beats`)), h('small', { class: 'muted' }, 'Original melodic emo-rap beats (sad guitar / piano, half-time trap drums, hi-hat rolls, 808s), about 3 minutes each, with Intro, Hooks, Verses and a Bridge. Made by this studio: yours to use and release.')),
+    h('div', { class: 'emo-head' }, h('b', {}, L('music', `Emo trap beat machine · ${BEAT_COUNT} beats`)), h('small', { class: 'muted' }, 'Original melodic emo-rap beats: sad guitars and strings (no piano), real drum samples with hi-hat rolls, gliding 808s. About 3 minutes each, with Intro, Hooks, Verses and a Bridge. Made by this studio: yours to use and release.')),
     h('div', { class: 'emo-row' },
-      h('button', { type: 'button', class: 'btn small', title: `Fast emo trap beats (#1–${SLOW_FROM - 1})`, onclick: () => { if (num >= SLOW_FROM) { num = 1; showBeat(); if (player) listen(); } } }, `Fast (1–${SLOW_FROM - 1})`),
-      h('button', { type: 'button', class: 'btn small', title: `Slow emo ballads (#${SLOW_FROM}–${BEAT_COUNT})`, onclick: () => { if (num < SLOW_FROM) { num = SLOW_FROM; showBeat(); if (player) listen(); } } }, `Slow (${SLOW_FROM}–${BEAT_COUNT})`)),
+      ...SETS.map((s) => h('button', { type: 'button', class: 'btn small', title: `${s.tip} (#${s.from}–${s.to})`, onclick: () => { if (num < s.from || num > s.to) { num = s.from; showBeat(); if (player) listen(); } } }, `${s.name} (${s.from}–${s.to})`))),
     h('div', { class: 'emo-row' },
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Previous beat', onclick: () => go(-1) }, L('left')),
       numIn,
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Next beat', onclick: () => go(1) }, L('right')),
-      h('button', { type: 'button', class: 'btn small', title: 'A random beat of the same kind (fast or slow)', onclick: () => { const slow = num >= SLOW_FROM; const lo = slow ? SLOW_FROM : 1; const hi = slow ? BEAT_COUNT : SLOW_FROM - 1; num = lo + Math.floor(Math.random() * (hi - lo + 1)); showBeat(); if (player) listen(); } }, L('dice', 'Random')),
+      h('button', { type: 'button', class: 'btn small', title: 'A random beat from the same set (Fast, Slow or Guitar)', onclick: () => { const s = setOf(num); num = s.from + Math.floor(Math.random() * (s.to - s.from + 1)); showBeat(); if (player) listen(); } }, L('dice', 'Random')),
       listenBtn,
       card,
-      h('button', { type: 'button', class: 'btn small primary', onclick: buildBeat }, L('plus', 'Build this beat'))));
+      h('button', { type: 'button', class: 'btn small primary', onclick: buildBeat }, L('plus', 'Build this beat'))),
+    kitPanel);
 
   const cards = Object.entries(TEMPLATES).map(([id, tp]) => h('button', {
     type: 'button', class: 'tp-card', style: `--a:${tp.art[0]};--b:${tp.art[1]}`, onclick: () => build(id),

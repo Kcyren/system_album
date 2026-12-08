@@ -1421,10 +1421,11 @@ export function songView(app) {
     });
   }, { passive: true });
 
-  // ---- while dragging near the left/right edge of the timeline, the view scrolls along with you
-  // (one small loop that runs only during a drag; stops as soon as you let go)
+  // ---- while dragging near an edge of the timeline, the view scrolls along with you
+  // (left/right always; up/down too when a clip can move to another track).
+  // One small loop that runs only during a drag; stops as soon as you let go.
   function edgeScroll(onScroll) {
-    let x = null; let id = 0;
+    let x = null; let y = null; let id = 0;
     const tick = () => {
       id = 0;
       if (x === null) return;
@@ -1434,20 +1435,28 @@ export function songView(app) {
       let v = 0;
       if (x > right - zone) v = Math.min(1, (x - (right - zone)) / zone);
       else if (x < left + zone && tl.scrollLeft > 0) v = -Math.min(1, ((left + zone) - x) / zone);
-      if (!v) return;
+      let vy = 0;
+      if (y !== null) {
+        const top = r.top + 30; const vz = 44;
+        if (y > r.bottom - vz) vy = Math.min(1, (y - (r.bottom - vz)) / vz);
+        else if (y < top + vz && tl.scrollTop > 0) vy = -Math.min(1, ((top + vz) - y) / vz);
+      }
+      if (!v && !vy) return;
+      const beforeY = tl.scrollTop;
+      if (vy) tl.scrollTop = Math.max(0, beforeY + Math.round(vy * 14));
       // near the end of the song: make the lanes longer so you can keep going
       if (v > 0 && tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 4) {
         const w = tl.scrollWidth - HEAD + 400;
         for (const n of tl.querySelectorAll('.ms-lane, .ms-ruler, .ms-seclane')) n.style.width = `${w}px`;
       }
       const before = tl.scrollLeft;
-      tl.scrollLeft = Math.max(0, before + Math.round(v * 18));
-      if (tl.scrollLeft !== before) onScroll();
+      if (v) tl.scrollLeft = Math.max(0, before + Math.round(v * 18));
+      if (tl.scrollLeft !== before || tl.scrollTop !== beforeY) onScroll();
       id = requestAnimationFrame(tick);
     };
     return {
-      at(clientX) { x = clientX; if (!id) id = requestAnimationFrame(tick); },
-      stop() { x = null; cancelAnimationFrame(id); id = 0; },
+      at(clientX, clientY = null) { x = clientX; y = clientY; if (!id) id = requestAnimationFrame(tick); },
+      stop() { x = null; y = null; cancelAnimationFrame(id); id = 0; },
     };
   }
 
@@ -1457,8 +1466,17 @@ export function songView(app) {
     e.stopPropagation();
     const edge = e.target.dataset.edge || null;
     const x0 = e.clientX;
+    const y0 = e.clientY;
     const sl0 = tl.scrollLeft;
+    const st0 = tl.scrollTop;
     let lastEv = e;
+    // a plain move can also go up/down onto another track: remember where every track's lane is
+    const rows = edge ? [] : [...tl.querySelectorAll('.ms-lane[data-lane]')].map((n) => {
+      const b = n.getBoundingClientRect();
+      return { n, t: project.tracks.find((x) => x.id === n.dataset.lane), top: b.top, bottom: b.bottom };
+    }).filter((r) => r.t);
+    const home = rows.find((r) => r.t === t);
+    let dest = home;
     const orig = { ...c };
     let before = null; // undo copy: taken when the drag really starts, so a tap costs nothing
     const bufDur = bufs.get(c.bufId)?.duration || c.offset + c.dur;
@@ -1482,7 +1500,10 @@ export function songView(app) {
         el.style.left = `${c.start * pps}px`;
         el.style.width = `${c.dur * pps}px`;
         if (wave) drawClip(wave, c, t.color);
-      } else el.style.transform = `translate3d(${(c.start - orig.start) * pps}px,0,0)`;
+      } else {
+        el.style.transform = `translate3d(${(c.start - orig.start) * pps}px,${dest && home ? dest.top - home.top : 0}px,0)`;
+        for (const r of rows) r.n.classList.toggle('drop-target', r === dest && r !== home);
+      }
       showTip(lastEv);
     };
     const showTip = (ev) => {
@@ -1491,7 +1512,8 @@ export function songView(app) {
       const cutL = c.offset; const cutR = Math.max(0, bufDur - c.offset - c.dur);
       tip.textContent = edge
         ? `${fmtTime(c.start)} – ${fmtTime(c.start + c.dur)} · length ${c.dur.toFixed(2)} s · keeps ${kept}% · cut ${(cutL + cutR).toFixed(2)} s (start ${cutL.toFixed(2)} s · end ${cutR.toFixed(2)} s)${snapOn(ev) ? ' · snap' : ''}`
-        : `starts ${fmtTime(c.start)} · bar ${(Math.floor(c.start / barSec()) + 1)}.${Math.floor((c.start % barSec()) / beatSec()) + 1}${snapOn(ev) ? ' · snap' : ''}`;
+        : `starts ${fmtTime(c.start)} · bar ${(Math.floor(c.start / barSec()) + 1)}.${Math.floor((c.start % barSec()) / beatSec()) + 1}${snapOn(ev) ? ' · snap' : ''}${dest && dest !== home ? ` · → ${dest.t.name}` : ''}`;
+      tip.style.transform = !edge && dest && home ? `translateY(${dest.top - home.top}px)` : '';
       tip.style.left = `${Math.max(0, (edge === 'r' ? c.start + c.dur : c.start) * pps - (edge === 'r' ? tip.offsetWidth : 0))}px`;
     };
     const auto = edgeScroll(() => move(lastEv, true));
@@ -1499,8 +1521,16 @@ export function songView(app) {
       lastEv = ev;
       // count how far the view has scrolled too, so the clip stays under your finger
       const dx = ev.clientX - x0 + (tl.scrollLeft - sl0);
-      if (!moved && Math.abs(dx) < 4) return;
-      if (fromScroll !== true) auto.at(ev.clientX);
+      const dy = ev.clientY - y0 + (tl.scrollTop - st0);
+      if (!moved && Math.abs(dx) < 4 && (edge || Math.abs(dy) < 8)) return;
+      if (fromScroll !== true) auto.at(ev.clientX, home ? ev.clientY : null);
+      if (home) {
+        // which track is under the pointer (in the positions measured at the start)
+        const y = ev.clientY + (tl.scrollTop - st0);
+        if (y < rows[0].top) dest = rows[0];
+        else if (y >= rows[rows.length - 1].bottom) dest = rows[rows.length - 1];
+        else dest = rows.find((r) => y >= r.top && y < r.bottom) || dest; // between lanes (take rows): stay
+      }
       if (!moved) { before = JSON.stringify(project); el.classList.add('dragging'); }
       if (!moved && edge && !c.notes && bufs.has(c.bufId)) {
         const full = h('canvas', { class: 'ms-wave' });
@@ -1517,7 +1547,7 @@ export function songView(app) {
         c.start = ns;
       } else if (edge === 'r') {
         c.dur = Math.min(bufDur - c.offset, Math.max(0.05, sn(orig.start + orig.dur + d, ev) - orig.start));
-      } else c.start = Math.max(0, sn(orig.start + d, ev));
+      } else c.start = Math.abs(dx) < 4 ? orig.start : Math.max(0, sn(orig.start + d, ev)); // straight up/down keeps its timing
       if (!paintRaf) paintRaf = requestAnimationFrame(paint);
     };
     const up = (ev) => {
@@ -1527,19 +1557,29 @@ export function songView(app) {
       el.removeEventListener('pointercancel', up);
       cancelAnimationFrame(paintRaf);
       el.classList.remove('dragging');
+      for (const r of rows) r.n.classList.remove('drop-target');
       ghost?.remove();
       tip.remove();
+      let to = t;
       if (moved) {
-        undoStack.push({ s: before, label: edge ? 'Trim clip' : 'Move clip', at: Date.now() });
+        // dropped on another track: the clip moves there (it takes that track's sound and effects)
+        if (dest && dest.t !== t && ev.type === 'pointerup') {
+          to = dest.t;
+          const i = t.clips.indexOf(c);
+          if (i >= 0) t.clips.splice(i, 1);
+          to.clips.push(c);
+        }
+        undoStack.push({ s: before, label: edge ? 'Trim clip' : to !== t ? 'Move clip to another track' : 'Move clip', at: Date.now() });
         redoStack.length = 0;
-        if (!edge && autoCross(t, c)) toast('The clips overlap, so they crossfade there (drag the little corner handles to change it).');
+        if (!edge && autoCross(to, c)) toast('The clips overlap, so they crossfade there (drag the little corner handles to change it).');
+        if (to !== t) { prepare(to); toast(`Moved to “${to.name}”. Undo (Ctrl+Z) puts it back.`); if (live && !rec) play(now()); }
         save();
       } else {
         const r = el.getBoundingClientRect();
         pos = c.start + ((ev.clientX - r.left) / r.width) * c.dur;
         if (live) play(pos);
       }
-      sel = { track: t.id, clip: c.id };
+      sel = { track: to.id, clip: c.id };
       render();
     };
     el.addEventListener('pointermove', move);

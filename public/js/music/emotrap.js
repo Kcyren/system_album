@@ -4,7 +4,8 @@
 // the same number always gives the same beat, and every part lands in the song as editable notes.
 import { progressionNotes } from './chords.js';
 
-export const BEAT_COUNT = 500;
+export const BEAT_COUNT = 1000;
+const FIRST_SET = 500; // beats #1–500 keep exactly the sound they always had; #501+ also use the extra lists below
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
 
 // small seeded random generator (mulberry32): the beat number decides everything
@@ -38,18 +39,38 @@ const WORDS_B = ['Hearts', 'Skies', 'Promises', 'Letters', 'Roses', 'Rain', 'Mem
 // kick / 808 rhythms over one bar of 16 steps (half-time trap: the clap is on step 8)
 const KICKS = ['x......x..x.....', 'x.....x...x.....', 'x......x...x..x.', 'x.........x.....', 'x.....x.x.......', 'x..x......x..x..'];
 
+// extra sounds for beats #501–1000 (more vibes, chord loops, rhythms and names)
+const MORE_VIBES = [
+  { id: 'harp', name: 'Fairytale harp', main: 'sf_harp', patterns: ['updown', 'up'], rates: [4], pad: 'sf_strings', lead: 'bell', bpm: [136, 158] },
+  { id: 'kalimba', name: 'Kalimba sorrow', main: 'sf_kalimba', patterns: ['broken', 'random'], rates: [2, 4], pad: 'sf_warmpad', lead: 'sf_flute', bpm: [140, 164] },
+  { id: 'jazzgtr', name: 'Late-night jazz guitar', main: 'sf_ejazz', patterns: ['broken', 'down'], rates: [2, 3], pad: 'sf_warmpad', lead: 'sf_vibes', bpm: [132, 152] },
+  { id: 'strings', name: 'Cinematic strings', main: 'sf_strings', patterns: ['block'], rates: [2], pad: 'sf_choir', lead: 'sf_grand', bpm: [134, 156] },
+  { id: 'steel', name: 'Steel-string ballad', main: 'sf_steel', patterns: ['updown', 'broken'], rates: [2, 3], pad: 'sf_strings', lead: 'sf_eclean', bpm: [138, 160] },
+  { id: 'grunge', name: 'Grunge heartbreak', main: 'sf_distortion', patterns: ['pulse'], rates: [2], pad: null, lead: 'sf_eclean', bpm: [150, 172], power: true },
+  { id: 'marimba', name: 'Night marimba', main: 'sf_marimba', patterns: ['up', 'random'], rates: [4], pad: 'sf_warmpad', lead: 'bell', bpm: [140, 166] },
+  { id: 'vibes', name: 'Glass vibes', main: 'sf_vibes', patterns: ['updown', 'broken'], rates: [2, 4], pad: 'sf_choir', lead: 'sf_flute', bpm: [136, 158] },
+];
+const MORE_PROGS = [[0, 6, 3, 5], [5, 4, 0, 0], [0, 3, 6, 5], [3, 0, 5, 6], [0, 5, 6, 4], [2, 5, 0, 6]];
+const MORE_KICKS = ['x.......x..x....', 'x.....x....x..x.', 'x..x....x.x.....', 'x......x.x......'];
+const MORE_A = ['Lost', 'Crimson', 'Silver', 'Numb', 'Hazy', 'Wasted', 'Quiet', 'Sleepless', 'Blurry', 'Tainted', 'Rusted', 'Haunted'];
+const MORE_B = ['Oceans', 'Highways', 'Flowers', 'Echoes', 'Summers', 'Winters', 'Bridges', 'Secrets', 'Clouds', 'Diaries', 'Feathers', 'Embers'];
+
 // everything about beat #n, without building it (for the list)
 export function beatInfo(n) {
   const r = rng(n * 7919 + 17);
-  const vibe = VIBES[Math.floor(r() * VIBES.length)];
+  const more = n > FIRST_SET;
+  const vibes = more ? [...VIBES, ...MORE_VIBES] : VIBES;
+  const PROGS_ = more ? [...PROGS, ...MORE_PROGS] : PROGS;
+  const KICKS_ = more ? [...KICKS, ...MORE_KICKS] : KICKS;
+  const vibe = vibes[Math.floor(r() * vibes.length)];
   const key = Math.floor(r() * 12);
   const bpm = vibe.bpm[0] + 2 * Math.floor(r() * ((vibe.bpm[1] - vibe.bpm[0]) / 2 + 1));
-  const prog = pick(r, PROGS);
-  const name = `${pick(r, WORDS_A)} ${pick(r, WORDS_B)}`;
+  const prog = pick(r, PROGS_);
+  const name = `${pick(r, more ? [...WORDS_A, ...MORE_A] : WORDS_A)} ${pick(r, more ? [...WORDS_B, ...MORE_B] : WORDS_B)}`;
   const pattern = pick(r, vibe.patterns);
   const rate = pick(r, vibe.rates);
-  const kick = pick(r, KICKS);
-  const kickB = pick(r, KICKS);
+  const kick = pick(r, KICKS_);
+  const kickB = pick(r, KICKS_);
   const roll = r(); // how busy the hi-hats are
   // arrangement: about 3 minutes, in sections of 4 bars
   const bar = 240 / bpm;

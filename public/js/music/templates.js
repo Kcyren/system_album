@@ -3,6 +3,7 @@
 // and an empty vocal track with the right voice sound and auto-tune.
 import { progressionNotes } from './chords.js';
 import { L } from './icons.js';
+import { BEAT_COUNT, beatInfo, buildEmoBeat } from './emotrap.js';
 
 // key: 0 = C … 11 = B. beat: a Beat maker style. chords: scale degrees, one per bar.
 export const TEMPLATES = {
@@ -153,6 +154,57 @@ export function templatesPanel(app, { onDone } = {}) {
     }
   }
 
+  // ---- Emo trap beat machine: 500 original ~3 minute beats, built from their number
+  const NAMES_LONG = ['C', 'C#', 'D', 'E♭', 'E', 'F', 'F#', 'G', 'A♭', 'A', 'B♭', 'B'];
+  let num = Math.min(BEAT_COUNT, Math.max(1, Number(localStorage.getItem('sa_emo_n')) || 1));
+  const numIn = h('input', { type: 'number', min: '1', max: String(BEAT_COUNT), value: String(num), class: 'emo-num', 'aria-label': 'Beat number' });
+  const card = h('div', { class: 'emo-card' });
+  const showBeat = () => {
+    const i = beatInfo(num);
+    numIn.value = String(num);
+    try { localStorage.setItem('sa_emo_n', String(num)); } catch { /* fine */ }
+    card.replaceChildren(
+      h('b', {}, `#${num} · ${i.name}`),
+      h('span', { class: 'tp-tags' }, h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
+      h('small', {}, i.plan.map(([s, b]) => `${s} ${b}`).join(' · ') + ' bars'));
+  };
+  const go = (d) => { num = ((num - 1 + d + BEAT_COUNT) % BEAT_COUNT) + 1; showBeat(); };
+  numIn.addEventListener('change', () => { num = Math.min(BEAT_COUNT, Math.max(1, Math.round(Number(numIn.value)) || 1)); showBeat(); });
+  async function buildBeat() {
+    if (busy) return;
+    const song = app.song;
+    const info = beatInfo(num);
+    if (song.songEnd() > 0) {
+      const online = app.features?.music;
+      if (!confirm(online ? `Start a new song on beat #${num} “${info.name}”? Your current song stays saved in My songs.` : `Start a new song on beat #${num}? This replaces the song in this browser (it isn’t saved online). Download it first if you want to keep it.`)) return;
+      if (online) await app.saveOnline?.().catch(() => {});
+    }
+    busy = true;
+    el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      await buildEmoBeat(num, { song, set: (p) => app.set(p), say: (t) => { status.textContent = t; } });
+      status.textContent = '';
+      el.hidden = true;
+      toast(`Beat #${num} “${info.name}” is ready (${info.bpm} BPM, ${NAMES_LONG[info.key]} minor, about 3 min). Press Play — then record on the Vocals track or add your own tracks. Every part is editable.`);
+      onDone?.();
+    } catch (e) {
+      status.textContent = `Couldn’t build the beat: ${e.message}`;
+    } finally {
+      busy = false;
+      el.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+  }
+  showBeat();
+  const emo = h('div', { class: 'emo' },
+    h('div', { class: 'emo-head' }, h('b', {}, L('music', `Emo trap beat machine · ${BEAT_COUNT} beats`)), h('small', { class: 'muted' }, 'Original melodic emo-rap beats (sad guitar / piano, half-time trap drums, hi-hat rolls, 808s), about 3 minutes each, with Intro, Hooks, Verses and a Bridge. Made by this studio: yours to use and release.')),
+    h('div', { class: 'emo-row' },
+      h('button', { type: 'button', class: 'btn small', 'aria-label': 'Previous beat', onclick: () => go(-1) }, L('left')),
+      numIn,
+      h('button', { type: 'button', class: 'btn small', 'aria-label': 'Next beat', onclick: () => go(1) }, L('right')),
+      h('button', { type: 'button', class: 'btn small', title: 'A random beat', onclick: () => { num = 1 + Math.floor(Math.random() * BEAT_COUNT); showBeat(); } }, L('dice', 'Random')),
+      card,
+      h('button', { type: 'button', class: 'btn small primary', onclick: buildBeat }, L('plus', 'Build this beat'))));
+
   const cards = Object.entries(TEMPLATES).map(([id, tp]) => h('button', {
     type: 'button', class: 'tp-card', style: `--a:${tp.art[0]};--b:${tp.art[1]}`, onclick: () => build(id),
     title: `Start a new ${tp.name} song`,
@@ -167,6 +219,7 @@ export function templatesPanel(app, { onDone } = {}) {
     h('div', { class: 'ch-head' }, h('b', {}, L('layers', 'Start from a template')),
       h('button', { type: 'button', class: 'btn small', title: 'Close', onclick: () => { el.hidden = true; } }, L('x'))),
     h('p', { class: 'hint' }, 'A full song skeleton in one click: drums, chords, bass, the arrangement (Intro, Hook, Verse…), a mix with sidechain pump and a vocal track set up for the style. Change anything afterwards.'),
+    emo,
     h('div', { class: 'tp-grid' }, ...cards),
     status);
   return {

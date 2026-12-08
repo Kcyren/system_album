@@ -1677,3 +1677,11 @@ html.ms-studio-open .toast { z-index: 1100; }
 .fb-player { display: grid; gap: 8px; max-width: 640px; }
 .fb-player iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: #000; }
 .fb-under { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Emo trap beat machine (in Templates) */
+.emo { margin: 10px 0 14px; padding: 12px; border-radius: 10px; background: linear-gradient(135deg, #2a1440, #101a33); border: 1px solid #ffffff14; display: grid; gap: 8px; }
+.emo-head { display: grid; gap: 2px; }
+.emo-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.emo-num { width: 76px; text-align: center; font-weight: 800; }
+.emo-card { flex: 1 1 260px; display: grid; gap: 3px; min-width: 0; }
+.emo-card small { color: #aab3c7; }

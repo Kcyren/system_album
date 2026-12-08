@@ -1563,3 +1563,73 @@ html.ms-studio-open .toast { z-index: 1100; }
 /* clip being dragged: lifted, follows the pointer smoothly */
 .ms-lane .ms-clip.dragging { z-index: 2; cursor: grabbing; will-change: transform; box-shadow: 0 10px 24px #000a, 0 0 0 2px #ffffffb0; opacity: .96; transition: none; }
 .ms-lane.drop-target { box-shadow: inset 0 0 0 2px #ffffff90; background-color: #ffffff0f; }
+
+/* mic input meter in dBFS (−48 … 0): green up to −12, yellow to −6, red above; white line = recent peak */
+.ms-meter.ms-dbmeter { --lvl: 0%; --hold: 0%; height: 12px; overflow: visible; margin-bottom: 14px; min-width: 180px; cursor: pointer; background: linear-gradient(to right, #173d29 0 75%, #4a3c14 75% 87.5%, #4a1b24 87.5%); }
+.ms-meter.ms-dbmeter i { width: auto; inset: 0; border-radius: 6px; transition: none; background: linear-gradient(to right, #36d07a 0 75%, #ffd36b 75% 87.5%, #ff5d73 87.5%); clip-path: inset(0 calc(100% - var(--lvl)) 0 0 round 6px); }
+.ms-meter.ms-dbmeter b { position: absolute; top: -2px; bottom: -2px; left: var(--hold); width: 2px; background: #fff; border-radius: 1px; }
+.ms-meter.ms-dbmeter.clip { box-shadow: 0 0 0 2px #ff5d73, 0 0 12px #ff5d7380; }
+.ms-dbscale { position: absolute; left: 0; right: 0; top: 14px; height: 12px; pointer-events: none; }
+.ms-dbscale em { position: absolute; transform: translateX(-50%); font: 600 9px/1 system-ui, sans-serif; font-style: normal; color: #8a96b3; }
+.ms-dbscale em:first-child { transform: none; }
+.ms-dbscale em:last-child { transform: translateX(-100%); }
+.ms-mic-desc { display: block; font-size: 11px; margin: -2px 0 4px; }
+
+/* ---- hardware look: the mic section is an interface faceplate, the meter a real LED ladder ---- */
+.ms-mic:not(.compact) {
+  position: relative; padding: 14px 18px 12px; border-radius: 10px;
+  background:
+    repeating-linear-gradient(90deg, #ffffff05 0 1px, transparent 1px 3px), /* brushed metal */
+    linear-gradient(180deg, #2b2f38 0%, #1c1f26 55%, #16181e 100%);
+  border: 1px solid #000; box-shadow: inset 0 1px 0 #ffffff1f, inset 0 -1px 0 #0009, 0 6px 18px #0007;
+}
+.ms-mic:not(.compact)::before, .ms-mic:not(.compact)::after { /* screws */
+  content: ''; position: absolute; top: 7px; width: 7px; height: 7px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #c9ced8, #6b717c 55%, #2a2d33); box-shadow: 0 1px 1px #000;
+}
+.ms-mic:not(.compact)::before { left: 7px; }
+.ms-mic:not(.compact)::after { right: 7px; }
+.ms-mic:not(.compact) select { background: #101217; color: #e6e9f0; border: 1px solid #000; border-radius: 6px; box-shadow: inset 0 1px 3px #000c, 0 1px 0 #ffffff14; }
+.ms-mic-desc { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: .02em; color: #7fe0a6 !important; text-shadow: 0 0 6px #36d07a55; }
+
+/* LED ladder: dark recessed window, lit segments glow, unlit ones faintly visible */
+.ms-meter.ms-dbmeter {
+  height: 14px; border-radius: 3px; padding: 0;
+  background: #050608; box-shadow: inset 0 2px 4px #000, 0 1px 0 #ffffff1a; border: 1px solid #000;
+}
+.ms-meter.ms-dbmeter::before { /* unlit LEDs */
+  content: ''; position: absolute; inset: 2px; border-radius: 1px;
+  background: linear-gradient(to right, #12301f 0 75%, #3a3010 75% 87.5%, #3a1218 87.5%);
+  -webkit-mask: repeating-linear-gradient(to right, #000 0 5px, transparent 5px 7px); mask: repeating-linear-gradient(to right, #000 0 5px, transparent 5px 7px);
+}
+.ms-meter.ms-dbmeter i {
+  inset: 2px; border-radius: 1px;
+  background: linear-gradient(to right, #3dff8e 0 75%, #ffd84a 75% 87.5%, #ff3b4f 87.5%);
+  -webkit-mask: repeating-linear-gradient(to right, #000 0 5px, transparent 5px 7px); mask: repeating-linear-gradient(to right, #000 0 5px, transparent 5px 7px);
+  clip-path: inset(0 calc(100% - var(--lvl)) 0 0);
+  filter: drop-shadow(0 0 3px #3dff8e88);
+}
+.ms-meter.ms-dbmeter b { top: 1px; bottom: 1px; background: #fff; box-shadow: 0 0 4px #fff; }
+.ms-meter.ms-dbmeter.clip { box-shadow: inset 0 2px 4px #000, 0 0 0 2px #ff3b4f, 0 0 14px #ff3b4f99; }
+.ms-meter.ms-dbmeter.clip::after { /* the red CLIP lamp */
+  content: 'CLIP'; position: absolute; right: -44px; top: 50%; transform: translateY(-50%);
+  font: 800 9px/1 system-ui, sans-serif; letter-spacing: .08em; color: #fff; padding: 3px 5px; border-radius: 3px;
+  background: radial-gradient(circle at 40% 35%, #ff7b88, #d0142b); box-shadow: 0 0 10px #ff3b4f;
+}
+.ms-meter.ms-dbmeter { margin-right: 46px; }
+
+/* track & master meters: LED segments too */
+.ms-hmeter::before, .ms-lcd-meter::before { -webkit-mask: repeating-linear-gradient(to right, #000 0 4px, transparent 4px 5px); mask: repeating-linear-gradient(to right, #000 0 4px, transparent 4px 5px); }
+.ms-vmeter::before { -webkit-mask: repeating-linear-gradient(to top, #000 0 3px, transparent 3px 4px); mask: repeating-linear-gradient(to top, #000 0 3px, transparent 3px 4px); }
+
+/* mic check results: lamps like on real gear */
+.ms-miccheck { border-radius: 8px; padding: 10px 12px; background: #0a0c10; border: 1px solid #000; box-shadow: inset 0 2px 6px #000c; }
+.ms-miccheck-step { margin: 0; font-weight: 700; color: #ffd84a; }
+.ms-miccheck-sum { margin: 0 0 8px; font-weight: 800; }
+.ms-miccheck-sum.ok { color: #7dffb0; } .ms-miccheck-sum.warn { color: #ffd84a; } .ms-miccheck-sum.bad { color: #ff8091; }
+.ms-miccheck ul { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.ms-miccheck li { display: flex; gap: 10px; align-items: flex-start; }
+.ms-miccheck li small { display: block; color: #aab3c7; margin-top: 2px; }
+.ms-lamp { flex: none; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #b6ffd1, #23c264 60%, #0d5a2c); box-shadow: 0 0 8px #3dff8e; }
+.ms-miccheck li.warn .ms-lamp { background: radial-gradient(circle at 35% 30%, #fff2b0, #e5b520 60%, #6b5009); box-shadow: 0 0 8px #ffd84a; }
+.ms-miccheck li.bad .ms-lamp { background: radial-gradient(circle at 35% 30%, #ffc0c8, #e0213a 60%, #6a0b17); box-shadow: 0 0 8px #ff3b4f; }

@@ -49,16 +49,24 @@ export const PROGRESSIONS = {
 // --------------------------------------------------------------- context
 let liveCtx = null;
 let liveOut = null;
+let outPref = ''; // chosen speakers / headphones (e.g. the Scarlett's outputs); '' = the computer's default
 export function audio() {
   if (!liveCtx) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     liveCtx = new Ctx({ latencyHint: 'interactive' });
     liveOut = makeOut(liveCtx);
+    if (outPref && liveCtx.setSinkId) liveCtx.setSinkId(outPref).catch(() => {});
   }
   if (liveCtx.state === 'suspended') liveCtx.resume();
   return liveCtx;
 }
 export const liveMaster = () => { audio(); return liveOut; };
+// can this browser send the sound to a chosen output (Chrome / Edge)?
+export const canPickOutput = () => typeof (window.AudioContext || function () {}).prototype.setSinkId === 'function';
+export async function setOutput(id) {
+  outPref = id || '';
+  if (liveCtx?.setSinkId) await liveCtx.setSinkId(outPref);
+}
 
 // Master bus: volume + a gentle limiter so nothing clips.
 export function makeOut(ctx) {
@@ -529,6 +537,8 @@ function reverbIR(ctx, seconds = 2.4, room = null) {
 // chorus / flange / phaser / trem (Hz) / crush (bits) are live modulation effects.
 export const VOICE_FX = {
   clean: { name: 'Clean (no effect)', group: 'Vocal sound' },
+  // the classic clean chain, in this order: low cut → compressor → tone EQ (less mud, more clarity) → delay + reverb
+  clear: { name: 'Clear vocal (studio chain)', group: 'Vocal sound', hp: 90, comp: true, eqPost: true, eq: [['peaking', 320, -3], ['peaking', 3200, 2], ['highshelf', 10000, 3]], reverb: 0.12, echo: 0.08, room: 'plate' },
   studio: { name: 'Studio vocal (start here)', group: 'Vocal sound', hp: 90, eq: [['peaking', 3000, 3], ['highshelf', 9000, 2]], comp: true, reverb: 0.14, room: 'plate' },
   pop: { name: 'Bright pop', group: 'Vocal sound', hp: 120, eq: [['highshelf', 8000, 5], ['peaking', 250, -3]], comp: true, reverb: 0.2, echo: 0.12, room: 'plate' },
   warm: { name: 'Warm R&B', group: 'Vocal sound', hp: 70, eq: [['lowshelf', 220, 3], ['highshelf', 8000, -2]], comp: true, reverb: 0.22, room: 'plate' },
@@ -610,7 +620,7 @@ export function voiceChain(ctx, id) {
   if (p.hp) add(filt(ctx, 'highpass', p.hp));
   if (p.bp) add(filt(ctx, 'bandpass', p.bp, 1.2));
   if (p.lp) add(filt(ctx, 'lowpass', p.lp));
-  for (const [type, freq, gain] of p.eq || []) { const f = filt(ctx, type, freq, 0.8); f.gain.value = gain; add(f); }
+  if (!p.eqPost) for (const [type, freq, gain] of p.eq || []) { const f = filt(ctx, type, freq, 0.8); f.gain.value = gain; add(f); }
   if (p.drive) add(shaper(ctx, p.drive));
   if (p.cab) { // through a real speaker (recorded response)
     const cab = ctx.createConvolver();
@@ -653,6 +663,7 @@ export function voiceChain(ctx, id) {
     makeup.gain.value = 1.6;
     add(makeup);
   }
+  if (p.eqPost) for (const [type, freq, gain] of p.eq || []) { const f = filt(ctx, type, freq, 0.8); f.gain.value = gain; add(f); }
   node.connect(output);
   if (p.double) {
     for (const [ms, pan] of [[17, -0.7], [26, 0.7]]) {

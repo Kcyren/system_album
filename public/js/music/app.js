@@ -1,7 +1,7 @@
 // Music Studio: make songs in the browser. Song (multitrack), Beat maker,
 // Keys, Tuner and a beginner guide share one key/tempo and one microphone.
 import { h, icon } from '../ui.js';
-import { audio, NOTE_NAMES, openMic, load, store, loadLiveTune, loadKit } from './engine.js';
+import { audio, NOTE_NAMES, openMic, load, store, loadLiveTune, loadKit, canPickOutput, setOutput } from './engine.js';
 import { songView } from './song.js';
 import { beatsView } from './beats.js';
 import { keysView } from './keys.js';
@@ -40,6 +40,7 @@ export function musicStudio({ toast, useFile, api, upload, features, tracks = []
     mic: null,
   };
   app.mic = micManager(app);
+  if (app.settings.outId) setOutput(app.settings.outId).catch(() => {}); // the speakers / headphones you picked last time
   loadKit(app.settings.kit).catch(() => {}); // real drums (built-in ones play until they arrive)
 
   // ---- song settings bar (shared by every view)
@@ -260,6 +261,7 @@ function micManager(app) {
     input: null, // gain node after the mic — record from here
     analyser: null,
     monitorNodes: null,
+    split: null, chanGain: null, chanMeters: null, chanTimer: 0, using: 0, chans: 1,
     async ensure() {
       if (this.stream?.active) return true;
       if (!navigator.mediaDevices?.getUserMedia) { app.toast('This browser cannot use a microphone.'); return false; }
@@ -268,7 +270,10 @@ function micManager(app) {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             deviceId: app.settings.micId ? { ideal: app.settings.micId } : undefined,
-            echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1,
+            // raw, clear voice: the browser's phone-call filters (echo / noise / auto-volume) are all off
+            echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+            channelCount: { ideal: 2 }, // an interface like a Scarlett sends Input 1 and Input 2 separately
+            sampleSize: { ideal: 24 },
             latency: 0,
           },
         }).catch(() => openMic());
@@ -281,11 +286,55 @@ function micManager(app) {
       this.input.gain.value = app.settings.micGain;
       this.analyser = ctx.createAnalyser();
       this.analyser.fftSize = 2048;
-      this.source.connect(this.input);
+      // pick ONE input of the interface (a mic on Input 1 only would otherwise be mixed with an
+      // empty Input 2: 6 dB quieter plus that input's noise)
+      this.chans = this.stream.getAudioTracks()[0]?.getSettings?.().channelCount || this.source.channelCount || 1;
+      this.split = ctx.createChannelSplitter(2);
+      this.source.connect(this.split);
+      this.chanGain = [ctx.createGain(), ctx.createGain()];
+      this.chanMeters = [ctx.createAnalyser(), ctx.createAnalyser()];
+      this.chanGain.forEach((g, i) => { this.chanMeters[i].fftSize = 1024; this.split.connect(this.chanMeters[i], i); this.split.connect(g, i); g.connect(this.input); });
+      this.useChannel(app.settings.micInput || 'auto');
       this.input.connect(this.analyser);
+      // Scarlett / Focusrite found: keep recordings raw (no clean-up) unless you chose otherwise
+      const label = this.stream.getAudioTracks()[0]?.label || '';
+      if (/scarlett|focusrite/i.test(label) && !app.settings.cleanUpChosen && app.settings.cleanUp) {
+        app.set({ cleanUp: false });
+        app.toast('Scarlett found: your recordings stay raw and clear (no automatic clean-up), ready for your DAW.');
+      }
       await loadLiveTune(ctx); // so "Hear myself" can include live auto-tune
       this.monitor(app.settings.monitor);
       return true;
+    },
+    // 'auto' | '1' | '2' | 'both'
+    useChannel(mode) {
+      if (!this.chanGain) return;
+      const stereo = this.chans > 1;
+      clearInterval(this.chanTimer);
+      const set = (a, b) => { this.chanGain[0].gain.value = a; this.chanGain[1].gain.value = b; };
+      if (!stereo || mode === '1') { set(1, 0); this.using = 0; return; }
+      if (mode === '2') { set(0, 1); this.using = 1; return; }
+      if (mode === 'both') { set(0.5, 0.5); this.using = -1; return; }
+      // auto: use the input your voice is on (checked a few times a second, very cheap)
+      set(1, 0); this.using = 0;
+      const buf = new Float32Array(1024);
+      const lvl = (an) => { an.getFloatTimeDomainData(buf); let p = 0; for (let i = 0; i < buf.length; i += 4) p = Math.max(p, Math.abs(buf[i])); return p; };
+      let lead = 0;
+      this.chanTimer = setInterval(() => {
+        if (!this.stream?.active) { clearInterval(this.chanTimer); return; }
+        const a = lvl(this.chanMeters[this.using]); const b = lvl(this.chanMeters[1 - this.using]);
+        // the other input is clearly louder (x6 = 15 dB) for about a second: switch to it
+        lead = b > 0.02 && b > a * 6 ? lead + 1 : 0;
+        if (lead >= 4) { lead = 0; this.using = 1 - this.using; set(this.using ? 0 : 1, this.using ? 1 : 0); }
+      }, 250);
+    },
+    // what is being recorded, in plain words
+    describe() {
+      const s = this.stream?.getAudioTracks()[0]?.getSettings?.() || {};
+      const rate = Math.round((audio().sampleRate || 48000) / 100) / 10;
+      const inp = this.chans > 1 ? (this.using === -1 ? 'Inputs 1+2' : `Input ${this.using + 1}`) : 'mono';
+      const raw = s.echoCancellation || s.noiseSuppression || s.autoGainControl ? 'browser filters ON' : 'raw (no phone filters)';
+      return `${rate} kHz · 32-bit float · ${inp} · ${raw}`;
     },
     inputLatency() {
       const s = this.stream?.getAudioTracks()[0]?.getSettings?.();
@@ -326,6 +375,7 @@ function micManager(app) {
     },
     close() {
       this.monitor(false);
+      clearInterval(this.chanTimer);
       try { this.source?.disconnect(); } catch { /* ignore */ }
       this.stream?.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -340,17 +390,28 @@ function micManager(app) {
 // A friendly mic setup box, used by the Song and Tuner views.
 export function micPanel(app, { compact = false } = {}) {
   const { h } = app;
-  const meter = h('div', { class: 'ms-meter', 'aria-hidden': 'true' }, h('i'), h('b'));
-  const note = h('span', { class: 'ms-meter-note' }, 'Mic off');
+  // peak meter in dBFS, like a DAW: green = good, yellow = loud, red = too loud (−48 … 0 dB)
+  const meter = h('div', { class: 'ms-meter ms-dbmeter', title: 'Input level in dB. Aim for your loudest part to peak between −12 and −6 dB (end of the green). Click to reset the CLIP light.' },
+    h('i'), h('b'), h('span', { class: 'ms-dbscale', 'aria-hidden': 'true' }, ...[-48, -36, -24, -18, -12, -6, 0].map((d) => h('em', { style: `left:${((d + 48) / 48) * 100}%` }, String(d)))));
+  const note = h('span', { class: 'ms-meter-note', role: 'status' }, 'Mic off');
+  const desc = h('small', { class: 'ms-mic-desc muted' });
   const devSel = h('select', { 'aria-label': 'Microphone' }, h('option', { value: '' }, 'Default microphone'));
-  const gain = h('input', { type: 'range', min: '0.2', max: '4', step: '0.05', value: String(app.settings.micGain), 'aria-label': 'Mic volume (input gain)' });
+  const inSel = h('select', { 'aria-label': 'Which input of your audio interface', title: 'Audio interface (e.g. Scarlett): the input your mic is plugged into' },
+    h('option', { value: 'auto' }, 'Input: automatic'), h('option', { value: '1' }, 'Input 1'), h('option', { value: '2' }, 'Input 2'), h('option', { value: 'both' }, 'Inputs 1 + 2 (mixed)'));
+  inSel.value = app.settings.micInput || 'auto';
+  inSel.addEventListener('change', () => { app.set({ micInput: inSel.value }); app.mic.useChannel(inSel.value); });
+  const outSel = canPickOutput() ? h('select', { 'aria-label': 'Speakers or headphones', title: 'Where you hear the studio (e.g. the Scarlett’s headphone / monitor outputs)' }, h('option', { value: '' }, 'Output: computer default')) : null;
+  outSel?.addEventListener('change', async () => {
+    try { await setOutput(outSel.value); app.set({ outId: outSel.value }); app.toast(outSel.value ? `Sound now plays through “${outSel.selectedOptions[0].textContent}”.` : 'Sound plays through the computer’s default output.'); } catch { app.toast('Couldn’t switch the output. Pick it in your computer’s sound settings instead.'); outSel.value = app.settings.outId || ''; }
+  });
+  const gain = h('input', { type: 'range', min: '0.05', max: '4', step: '0.05', value: String(app.settings.micGain), 'aria-label': 'Mic volume (input gain)' });
   gain.fmtValue = (v) => `${Math.round(v * 100)}%${Math.abs(v - 1) < 0.03 ? ' (normal)' : v > 1 ? ' louder' : ' quieter'}`; // 100% = the mic as it is
   const startBtn = h('button', { class: 'btn small primary', type: 'button' }, L('mic', 'Turn mic on'));
   const check = (key, label, title) => {
-    const c = h('input', { type: 'checkbox' });
+    const c = h('input', { type: 'checkbox', 'data-key': key });
     c.checked = Boolean(app.settings[key]);
     c.addEventListener('change', () => {
-      app.set({ [key]: c.checked });
+      app.set({ [key]: c.checked, ...(key === 'cleanUp' ? { cleanUpChosen: true } : {}) });
       if (key === 'monitor' || key === 'monitorFx' || key === 'monitorTune') app.mic.monitor(app.settings.monitor);
     });
     return h('label', { class: 'check', title }, c, label);
@@ -366,6 +427,12 @@ export function micPanel(app, { compact = false } = {}) {
     const list = await app.mic.devices();
     devSel.replaceChildren(h('option', { value: '' }, 'Default microphone'), ...list.map((d, i) => h('option', { value: d.deviceId }, d.label || `Microphone ${i + 1}`)));
     devSel.value = app.settings.micId || '';
+    if (outSel) {
+      let outs = [];
+      try { outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch { /* none */ }
+      outSel.replaceChildren(h('option', { value: '' }, 'Output: computer default'), ...outs.map((d, i) => h('option', { value: d.deviceId }, d.label || `Output ${i + 1}`)));
+      outSel.value = app.settings.outId || '';
+    }
   }
   devSel.addEventListener('change', async () => { await app.mic.switchTo(devSel.value); });
   startBtn.addEventListener('click', async () => {
@@ -373,34 +440,66 @@ export function micPanel(app, { compact = false } = {}) {
   });
 
   let raf = 0;
-  let clipUntil = 0;
+  let clipped = false; // stays lit until you click the meter, so you never miss it
+  let held = -96; let heldAt = 0; let lastNote = ''; let wasOn = false;
+  meter.addEventListener('click', () => { clipped = false; held = -96; });
+  const pctOf = (db) => Math.max(0, Math.min(100, ((db + 48) / 48) * 100));
   function loop() {
     cancelAnimationFrame(raf);
     const on = Boolean(app.mic.stream?.active);
     startBtn.hidden = on;
     if (on) {
-      const { rms, peak } = app.mic.level();
-      const db = 20 * Math.log10(rms || 1e-6);
-      const pct = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
-      meter.firstChild.style.width = `${pct}%`;
-      if (peak > 0.98) clipUntil = performance.now() + 1500;
-      const clipping = performance.now() < clipUntil;
-      meter.classList.toggle('clip', clipping);
-      note.textContent = clipping ? 'Too loud! Lower the mic volume or step back' : db < -45 ? 'Very quiet — sing closer or raise mic volume' : db < -30 ? 'A bit quiet' : 'Good level ✓';
-      note.className = `ms-meter-note ${clipping ? 'bad' : db < -45 ? 'warn' : db < -30 ? '' : 'ok'}`;
-    } else note.textContent = 'Mic off';
+      const { peak } = app.mic.level();
+      const db = 20 * Math.log10(peak || 1e-6);
+      const t = performance.now();
+      // the number holds the loudest moment for 1.5 s, then falls slowly (easy to read while singing)
+      if (db >= held || t - heldAt > 1500) { held = db >= held ? db : Math.max(db, held - 0.6); if (db >= held) heldAt = t; }
+      meter.style.setProperty('--lvl', `${pctOf(db)}%`);
+      meter.style.setProperty('--hold', `${pctOf(held)}%`);
+      if (!wasOn) { wasOn = true; for (const c of el.querySelectorAll('input[data-key]')) c.checked = Boolean(app.settings[c.dataset.key]); }
+      if (peak > 0.985) clipped = true;
+      meter.classList.toggle('clip', clipped);
+      const n = held < -90 ? '—' : `${Math.round(held)} dB`;
+      const [txt, cls] = clipped ? ['CLIPPED — turn the gain down (Scarlett: the Gain knob, keep its ring green). Click the meter to reset.', 'bad']
+        : held > -6 ? [`Peak ${n} · loud: a little lower (aim −12 to −6)`, 'warn']
+          : held > -18 ? [`Peak ${n} · good level ✓`, 'ok']
+            : held > -32 ? [`Peak ${n} · a bit quiet: more gain or closer`, '']
+              : [`Peak ${n} · very quiet: raise the gain`, 'warn'];
+      if (txt !== lastNote) { lastNote = txt; note.textContent = txt; note.className = `ms-meter-note ${cls}`; desc.textContent = app.mic.describe(); }
+    } else { note.textContent = 'Mic off'; lastNote = ''; desc.textContent = ''; wasOn = false; meter.style.setProperty('--lvl', '0%'); meter.style.setProperty('--hold', '0%'); }
     if (el.isConnected) raf = requestAnimationFrame(loop);
   }
+  // "Check my mic": static / crackle / hum / hiss / no signal / dropouts, with fixes
+  const checkOut = h('div', { class: 'ms-miccheck', hidden: true, role: 'status' });
+  const checkBtn = h('button', { class: 'btn small', type: 'button', title: 'A 7-second test: finds static, crackle, hum, hiss, a dead input, dropouts or clipping, and tells you how to fix it' }, L('mic', 'Check my mic'));
+  checkBtn.addEventListener('click', async () => {
+    checkBtn.disabled = true;
+    checkOut.hidden = false;
+    const say = (txt) => checkOut.replaceChildren(h('p', { class: 'ms-miccheck-step' }, txt));
+    try {
+      const { micCheck } = await import('./miccheck.js');
+      const out = await micCheck(app, say);
+      if (!out) { say('Turn the mic on first.'); return; }
+      const bad = out.res.filter((r) => r.level === 'bad').length; const warn = out.res.filter((r) => r.level === 'warn').length;
+      checkOut.replaceChildren(
+        h('p', { class: `ms-miccheck-sum ${bad ? 'bad' : warn ? 'warn' : 'ok'}` }, bad ? `${bad} problem${bad > 1 ? 's' : ''} found — fixes below` : warn ? 'Mostly good — a few tips below' : 'Your mic sounds clean and healthy ✓'),
+        h('ul', {}, ...out.res.map((r) => h('li', { class: r.level }, h('span', { class: 'ms-lamp', 'aria-hidden': 'true' }), h('div', {}, h('b', {}, r.title), r.fix ? h('small', {}, r.fix) : null)))),
+        h('button', { class: 'btn small', type: 'button', onclick: () => { checkOut.hidden = true; } }, 'Close'));
+    } catch (e) { say(`The check couldn’t run: ${e.message}`); } finally { checkBtn.disabled = false; }
+  });
   const el = h('div', { class: `ms-mic${compact ? ' compact' : ''}` },
-    h('div', { class: 'ms-mic-row' }, startBtn, devSel, h('span', { class: 'ms-mic-meter' }, meter, note)),
+    h('div', { class: 'ms-mic-row' }, startBtn, devSel, compact ? null : inSel, compact ? null : outSel, h('span', { class: 'ms-mic-meter' }, meter, note)),
+    compact ? null : desc,
+    compact ? null : h('div', { class: 'ms-mic-row' }, checkBtn, h('small', { class: 'muted' }, 'Finds static, crackle, hum, hiss or a dead input in 7 seconds.')),
+    compact ? null : checkOut,
     h('div', { class: 'ms-mic-row' },
-      knob(gain, { label: 'Mic volume', format: (v) => `${Math.round(v * 100)}%`, reset: 1, size: 40, color: '#ff5d73', help: 'How loud your mic records. 100% = normal. Sing your loudest part and watch the meter: it should reach the green / yellow, never stay red. Too red = turn down (it will crackle). Too quiet = turn up a little, or move closer to the mic.' }),
-      compact ? null : check('monitor', 'Hear myself (use headphones!)', 'Plays your voice back in your headphones while recording'),
+      knob(gain, { label: 'Mic volume', format: (v) => `${Math.round(v * 100)}%`, reset: 1, size: 40, color: '#ff5d73', help: 'How loud your mic records. 100% = normal. Sing your loudest part and watch the meter: it should peak around −12 to −6 dB (end of the green), never red. With an audio interface like a Scarlett, set the level with the interface’s own Gain knob (its ring should stay green, never red) and leave this at 100% — that gives the cleanest sound. This knob only helps if you can’t change the gain on the interface.' }),
+      compact ? null : check('monitor', 'Hear myself (use headphones!)', 'Plays your voice back in your headphones while recording. With a Scarlett, leave this OFF and press the Scarlett’s Direct Monitor button instead: you hear yourself with zero delay and no echo.'),
       compact ? null : check('monitorFx', 'with the voice effect', 'You hear the effect/reverb of the track while singing'),
       compact ? null : check('monitorTune', 'with live auto-tune', 'Hear the track’s auto-tune in your headphones while you sing. Your recording stays natural; the final auto-tune is added after.'),
     ),
     compact ? null : h('div', { class: 'ms-mic-row' },
-      check('cleanUp', 'Clean up noise after recording', 'Removes rumble, lowers background hiss between lines, evens the volume'),
+      check('cleanUp', 'Clean up noise after recording', 'For phone / laptop mics: removes rumble, lowers hiss between lines, evens the volume. Turn OFF with a good mic or a Scarlett to keep the recording raw for your DAW.'),
       check('countIn', 'Count-in (1 bar of clicks before recording)', ''),
       check('metronome', 'Metronome', 'Click on every beat while playing/recording')),
     compact ? null : h('details', { class: 'ms-more' }, h('summary', {}, 'Timing fix (if your voice lands late or early)'),

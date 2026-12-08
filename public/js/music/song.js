@@ -594,6 +594,7 @@ export function songView(app) {
     const data = new Float32Array(total);
     let o = 0;
     for (const ch of r.chunks) for (const a of ch.d) { data.set(a, o); o += a.length; }
+    levelCheck(data);
     const comp = (ctx.outputLatency || ctx.baseLatency || 0) + app.mic.inputLatency() + app.settings.latencyMs / 1000;
     if (r.loop && r.passes.length) { finishLoopTakes(r, t, data, comp, ctx.sampleRate); return; }
     let start = snap.pos0 + (r.chunks[0].t - snap.t0) - comp;
@@ -622,6 +623,16 @@ export function songView(app) {
     save();
     prepare(t);
     toast('Take saved. Press Play to hear it — not happy? Record that part again.');
+  }
+  // after each recording: tell straight away if it clipped (distorted) or came in very quiet
+  function levelCheck(data) {
+    let peak = 0; let over = 0;
+    for (let i = 0; i < data.length; i += 1) { const v = Math.abs(data[i]); if (v > peak) peak = v; if (v >= 0.985) over += 1; }
+    const db = Math.round(20 * Math.log10(peak || 1e-6));
+    let msg = '';
+    if (over > 8) msg = `This recording clipped (hit 0 dB ${over > 400 ? 'many times' : 'a few times'}) — those parts can sound harsh. Turn the gain down a little (on a Scarlett: the Gain knob, ring green) and record again.`;
+    else if (db < -24) msg = `This recording is quiet (loudest part ${db} dB). Turn the gain up a little: aim for the loudest part around −12 to −6 dB.`;
+    if (msg) setTimeout(() => toast(msg), 1600);
   }
   // loop recording: the recorder ran the whole time; cut out each pass round the loop
   // song time s of pass p was sung at audio time p.t0 + (s - p.pos0); the recorder hears it `comp` later
@@ -1004,6 +1015,42 @@ export function songView(app) {
     exportNote.textContent = '';
     toast(`${files.length} stems saved (each track on its own, same length, effects included).`);
   }
+  // raw vocals for another DAW: every vocal track as one WAV from the song's start (drops in
+  // exactly in time), the recordings as they are — no effects, no volume or mixing. Optionally
+  // with the track's auto-tune (pitch correction) but still no other effects.
+  async function exportDryVocals(withTune) {
+    const vox = project.tracks.filter((t) => t.kind === 'voice' && t.clips.some((c) => !c.notes && bufs.has(c.bufId)));
+    if (!vox.length) return toast('No recorded vocals yet.');
+    const end = songEnd();
+    const files = [];
+    for (const t of vox) {
+      exportNote.textContent = `Vocals: ${t.name}…`;
+      if (withTune) await prepare(t);
+      const clips = t.clips.filter((c) => !c.notes && bufs.has(c.bufId));
+      const sr = bufs.get(clips[0].bufId).sampleRate;
+      const ctx = offline(end + 0.5, sr);
+      for (const c of clips) {
+        const s = ctx.createBufferSource();
+        s.buffer = withTune ? clipBuf(t, c) : bufs.get(c.bufId);
+        const g = ctx.createGain(); // only the tiny edge fades, so cuts between takes don't click
+        const fi = Math.min(c.fi || 0.005, c.dur / 2); const fo = Math.min(c.fo || 0.005, c.dur / 2);
+        g.gain.setValueAtTime(0, c.start);
+        g.gain.linearRampToValueAtTime(1, c.start + fi);
+        g.gain.setValueAtTime(1, c.start + c.dur - fo);
+        g.gain.linearRampToValueAtTime(0, c.start + c.dur);
+        s.connect(g).connect(ctx.destination);
+        s.start(c.start, c.offset, c.dur);
+      }
+      const out = await ctx.startRendering();
+      const mono = new AudioBuffer({ length: out.length, numberOfChannels: 1, sampleRate: sr });
+      mono.copyToChannel(out.getChannelData(0), 0);
+      files.push({ name: `${String(files.length + 1).padStart(2, '0')} ${t.name.replace(/[/:*?"<>|]/g, '')} (${withTune ? 'tuned' : 'dry'}).wav`, blob: encodeWav(mono, 24) });
+    }
+    exportNote.textContent = '';
+    if (files.length === 1) saveFile(files[0].blob, `${songName()} - ${files[0].name}`);
+    else saveFile(await makeZip(files), `${songName()} - vocals (${withTune ? 'tuned' : 'dry'}).zip`);
+    toast(`${files.length} vocal file${files.length > 1 ? 's' : ''} saved: 24-bit WAV, ${Math.round(bufs.get(vox[0].clips.find((c) => bufs.has(c.bufId)).bufId).sampleRate / 100) / 10} kHz. Drop ${files.length > 1 ? 'them' : 'it'} at the very start (bar 1) of your DAW and ${files.length > 1 ? 'they line' : 'it lines'} up with the beat.`);
+  }
   const songName = () => project.title || `My song ${new Date().toISOString().slice(0, 10)}`;
 
   // ---------------------------------------------------------- UI
@@ -1245,6 +1292,14 @@ export function songView(app) {
     tbtn(L('layers', 'Download stems (ZIP)'), 'Every track as its own WAV file, for a mix engineer', async (e) => {
       e.target.disabled = true;
       try { await exportStems(); } finally { e.target.disabled = false; }
+    }),
+    tbtn(L('mic', 'Vocals for my DAW (dry WAV)'), 'Your vocal tracks exactly as recorded: no effects, no mixing, 24-bit WAV from the song start, so you can add your own plugins in Ableton / FL / Logic', async (e) => {
+      e.target.disabled = true;
+      try { await exportDryVocals(false); } catch (err) { exportNote.textContent = ''; toast(`Couldn’t export: ${err.message}`); } finally { e.target.disabled = false; }
+    }),
+    tbtn(L('mic', 'Vocals + auto-tune only'), 'The same, but with each track’s auto-tune (pitch correction) — still no other effects', async (e) => {
+      e.target.disabled = true;
+      try { await exportDryVocals(true); } catch (err) { exportNote.textContent = ''; toast(`Couldn’t export: ${err.message}`); } finally { e.target.disabled = false; }
     }),
     (() => {
       const c = h('input', { type: 'checkbox' });

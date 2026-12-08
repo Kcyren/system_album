@@ -1421,12 +1421,44 @@ export function songView(app) {
     });
   }, { passive: true });
 
+  // ---- while dragging near the left/right edge of the timeline, the view scrolls along with you
+  // (one small loop that runs only during a drag; stops as soon as you let go)
+  function edgeScroll(onScroll) {
+    let x = null; let id = 0;
+    const tick = () => {
+      id = 0;
+      if (x === null) return;
+      const r = tl.getBoundingClientRect();
+      const zone = 56;
+      const left = r.left + HEAD; const right = r.right;
+      let v = 0;
+      if (x > right - zone) v = Math.min(1, (x - (right - zone)) / zone);
+      else if (x < left + zone && tl.scrollLeft > 0) v = -Math.min(1, ((left + zone) - x) / zone);
+      if (!v) return;
+      // near the end of the song: make the lanes longer so you can keep going
+      if (v > 0 && tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 4) {
+        const w = tl.scrollWidth - HEAD + 400;
+        for (const n of tl.querySelectorAll('.ms-lane, .ms-ruler, .ms-seclane')) n.style.width = `${w}px`;
+      }
+      const before = tl.scrollLeft;
+      tl.scrollLeft = Math.max(0, before + Math.round(v * 18));
+      if (tl.scrollLeft !== before) onScroll();
+      id = requestAnimationFrame(tick);
+    };
+    return {
+      at(clientX) { x = clientX; if (!id) id = requestAnimationFrame(tick); },
+      stop() { x = null; cancelAnimationFrame(id); id = 0; },
+    };
+  }
+
   // ---- clip dragging: move, or trim with the edges
   function clipPointer(e, t, c, el) {
     if (e.target.dataset.fade) { fadePointer(e, t, c, el, e.target.dataset.fade); return; }
     e.stopPropagation();
     const edge = e.target.dataset.edge || null;
     const x0 = e.clientX;
+    const sl0 = tl.scrollLeft;
+    let lastEv = e;
     const orig = { ...c };
     const before = JSON.stringify(project);
     const bufDur = bufs.get(c.bufId)?.duration || c.offset + c.dur;
@@ -1451,9 +1483,13 @@ export function songView(app) {
         : `starts ${fmtTime(c.start)} · bar ${(Math.floor(c.start / barSec()) + 1)}.${Math.floor((c.start % barSec()) / beatSec()) + 1}${snapOn(ev) ? ' · snap' : ''}`;
       tip.style.left = `${Math.max(0, (edge === 'r' ? c.start + c.dur : c.start) * pps - (edge === 'r' ? tip.offsetWidth : 0))}px`;
     };
-    const move = (ev) => {
-      const dx = ev.clientX - x0;
+    const auto = edgeScroll(() => move(lastEv, true));
+    const move = (ev, fromScroll) => {
+      lastEv = ev;
+      // count how far the view has scrolled too, so the clip stays under your finger
+      const dx = ev.clientX - x0 + (tl.scrollLeft - sl0);
       if (!moved && Math.abs(dx) < 4) return;
+      if (fromScroll !== true) auto.at(ev.clientX);
       if (!moved && edge && !c.notes && bufs.has(c.bufId)) {
         const full = h('canvas', { class: 'ms-wave' });
         ghost = h('div', { class: 'ms-ghost', style: `left:${(orig.start - orig.offset) * pps}px;width:${bufDur * pps}px;--c:${t.color}` }, full);
@@ -1476,6 +1512,7 @@ export function songView(app) {
       showTip(ev);
     };
     const up = (ev) => {
+      auto.stop();
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
@@ -1716,8 +1753,13 @@ export function songView(app) {
         lane.append(pick);
         try { lane.setPointerCapture(e.pointerId); } catch { /* fine */ }
         let t1 = t0;
-        const move = (ev) => { t1 = Math.max(0, (ev.clientX - r.left) / pps); pick.style.left = `${Math.min(t0, t1) * pps}px`; pick.style.width = `${Math.abs(t1 - t0) * pps}px`; };
+        const sl0 = tl.scrollLeft;
+        let lastX = e.clientX;
+        const draw = () => { t1 = Math.max(0, (lastX - r.left + (tl.scrollLeft - sl0)) / pps); pick.style.left = `${Math.min(t0, t1) * pps}px`; pick.style.width = `${Math.abs(t1 - t0) * pps}px`; };
+        const auto = edgeScroll(draw);
+        const move = (ev) => { lastX = ev.clientX; auto.at(lastX); draw(); };
         const up = () => {
+          auto.stop();
           lane.removeEventListener('pointermove', move);
           pick.remove();
           if (Math.abs(t1 - t0) * pps < 6) {
@@ -1728,7 +1770,7 @@ export function songView(app) {
         };
         lane.addEventListener('pointermove', move);
         lane.addEventListener('pointerup', up, { once: true });
-        lane.addEventListener('pointercancel', () => { lane.removeEventListener('pointermove', move); pick.remove(); }, { once: true });
+        lane.addEventListener('pointercancel', () => { auto.stop(); lane.removeEventListener('pointermove', move); pick.remove(); }, { once: true });
       });
       const used = t.clips.some((c) => c.bufId === g.bufId && anchorOf(c) === g.anchor);
       const head = h('div', { class: 'ms-head ms-takehead', style: `--c:${t.color}` },

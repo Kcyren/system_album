@@ -5,6 +5,7 @@ import {
   analyseSong, cleanVoice, wavePeaks, recorderNode, roomsFor, loadRooms, store, load, liveTuneSettings, bufferToStore, bufferFromStore, NOTE_NAMES, playPad, INSTRUMENTS, sends,
 } from './engine.js';
 import { micPanel } from './app.js';
+import { findBeatPanel } from './findbeat.js';
 import { pianoRoll } from './pianoroll.js';
 import { lyricsPanel } from './lyrics.js';
 import { libraryPanel } from './library.js';
@@ -1288,6 +1289,8 @@ export function songView(app) {
     tbtn(L('piano', 'Add keys / melody'), 'Open the Keys', () => app.go('keys')),
     tbtn(L('target', 'Practice (karaoke)'), 'Sing along with your song and get a pitch score for every line', () => practice.toggle()),
     fileIn);
+  const findBeat = findBeatPanel(app, { onImport: () => fileIn.click() });
+  addBar.append(tbtn(L('search', 'Find a beat (YouTube)'), 'Search YouTube / BeatStars for type beats with a free download, preview them here, then import the file', () => findBeat.toggle()));
   const suggest = h('div', { class: 'ms-suggest', hidden: true });
   const tl = h('div', { class: 'ms-tl', tabindex: '-1' });
   // ---------------------------------------------- separate a song into parts
@@ -2812,7 +2815,7 @@ export function songView(app) {
     const find = (text) => btns.find((b) => b !== dockBtn && b !== midiBtn && b.textContent.includes(text));
     const group = (name, ...items) => h('div', { class: 'ms-addgrp', role: 'group', 'aria-label': name }, h('small', { class: 'ms-addgrp-name' }, name), h('div', { class: 'ms-addgrp-btns' }, ...items.filter(Boolean)));
     const groups = [
-      group('Add to song', find('Import song'), find('New voice track'), find('Make a beat'), find('Add keys')),
+      group('Add to song', find('Import song'), find('Find a beat'), find('New voice track'), find('Make a beat'), find('Add keys')),
       group('Write & draw', find('New melody'), find('New drum part'), find('Chord helper'), find('Templates')),
       group('Play live', dockBtn, midiBtn),
       group('Check your song', find('Practice'), find('Reference A/B')),
@@ -2993,7 +2996,7 @@ export function songView(app) {
     lyr.el,
     ideas.el,
     lib.el,
-    templates.el, h('div', { class: 'panel ms-deck' }, transport, histBox, addBar, suggest, punchBar, practice.el, chords.el, reference.el, jumpBar, tl, mixBox, secBar, clipBar, rollBox, sepBox, insp),
+    templates.el, h('div', { class: 'panel ms-deck' }, transport, histBox, addBar, findBeat.el, suggest, punchBar, practice.el, chords.el, reference.el, jumpBar, tl, mixBox, secBar, clipBar, rollBox, sepBox, insp),
     h('details', { class: 'panel ms-micbox', open: true }, h('summary', {}, L('mic', 'Microphone setup')), micBox),
     h('div', { class: 'panel' }, h('h3', {}, 'Finish'), h('p', { class: 'muted small' }, 'Mixes every track with its effects into one file. Your project is also saved in this browser automatically.'), exportBar, video.el),
     feedback,

@@ -1663,3 +1663,17 @@ html.ms-studio-open .toast { z-index: 1100; }
 .om-word { margin-left: auto; font-size: 11px; font-weight: 700; color: #8d95a8; white-space: nowrap; }
 .om-word.ok { color: #7dffb0; } .om-word.warn { color: #ffd84a; } .om-word.bad { color: #ff8091; }
 @media (max-width: 700px) { .ms-outmon { min-width: 0; flex: 1 1 100%; } }
+
+/* Find a beat */
+.ms-findbeat { margin-top: 10px; }
+.fb-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.fb-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.fb-steps > li { display: flex; gap: 10px; align-items: flex-start; }
+.fb-steps > li > div { display: grid; gap: 5px; flex: 1; min-width: 0; }
+.fb-steps small { color: #aab3c7; }
+.fb-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 12px; background: #ffd36b; color: #15171c; }
+.fb-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.fb-q, .fb-link, .fb-prod { flex: 1 1 220px; min-width: 0; }
+.fb-player { display: grid; gap: 8px; max-width: 640px; }
+.fb-player iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: #000; }
+.fb-under { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -34,7 +34,9 @@ const csp = [
 const studioCsp = csp
   .replace("script-src 'self'", "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'")
   .replace(`connect-src 'self' ${supabase}`, `connect-src 'self' ${supabase} ${realtime} https://api.datamuse.com https://cdn.jsdelivr.net https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`)
-  .replace("worker-src 'self'", "worker-src 'self' blob:");
+  .replace("worker-src 'self'", "worker-src 'self' blob:")
+  // "Find a beat": YouTube's official player (privacy mode) may show a video inside the studio
+  .replace("frame-ancestors 'none'", "frame-src https://www.youtube-nocookie.com https://www.youtube.com; frame-ancestors 'none'");
 
 app.use((req, res, next) => {
   res.set({

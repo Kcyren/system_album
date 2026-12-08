@@ -2,6 +2,7 @@
 // preview a video right here with YouTube's official player, then import the file you download
 // from the producer's free-download link. Nothing is ripped from YouTube.
 import { L } from './icons.js';
+import { store, load } from './engine.js';
 
 // the video id from any YouTube link (watch?v=, youtu.be/, shorts/, embed/, live/)
 export function ytId(text) {
@@ -18,8 +19,73 @@ export function ytId(text) {
   } catch { return null; }
 }
 
-export function findBeatPanel(app, { onImport }) {
+export function findBeatPanel(app, { onImport, importFile }) {
   const { h, toast } = app;
+
+  // ---- My beats: beats you downloaded, kept privately in THIS browser (never uploaded or shared),
+  // so they're one click away next time — listen, or drop one into the song (key + tempo found)
+  const shelf = h('ul', { class: 'fb-shelf' });
+  const pickIn = h('input', { type: 'file', accept: 'audio/*', multiple: true, hidden: true });
+  let listening = null; // { audio, url, btn }
+  const stopListen = () => { if (listening) { listening.audio.pause(); URL.revokeObjectURL(listening.url); listening.btn.replaceChildren(...L('play', 'Listen')); listening = null; } };
+  const list = async () => (await load('mybeats')) || [];
+  async function drawShelf() {
+    const items = await list();
+    if (!items.length) { shelf.replaceChildren(h('li', { class: 'muted' }, 'No beats saved yet. Add the beats you downloaded (MP3 / WAV) — they stay on this computer only.')); return; }
+    shelf.replaceChildren(...items.map((it) => {
+      const listenBtn = h('button', { class: 'btn small', type: 'button' }, L('play', 'Listen'));
+      listenBtn.addEventListener('click', async () => {
+        const mine = listening?.btn === listenBtn;
+        stopListen();
+        if (mine) return;
+        const blob = await load(`mybeat:${it.id}`);
+        if (!blob) { toast('That beat is missing from this browser. Add it again.'); return; }
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.addEventListener('ended', stopListen);
+        app.song?.stop?.();
+        audio.play().catch(() => {});
+        listening = { audio, url, btn: listenBtn };
+        listenBtn.replaceChildren(...L('stop', 'Stop'));
+      });
+      return h('li', {},
+        h('span', { class: 'fb-shelf-name' }, h('b', {}, it.name), h('small', { class: 'muted' }, `${(it.size / 1048576).toFixed(1)} MB${it.producer ? ` · prod. ${it.producer}` : ''}`)),
+        listenBtn,
+        h('button', { class: 'btn small primary', type: 'button', onclick: async () => {
+          stopListen();
+          const blob = await load(`mybeat:${it.id}`);
+          if (!blob) { toast('That beat is missing from this browser. Add it again.'); return; }
+          await importFile(new File([blob], it.file || `${it.name}.mp3`, { type: blob.type || 'audio/mpeg' }));
+        } }, L('plus', 'Use in song')),
+        h('button', { class: 'btn small danger', type: 'button', 'aria-label': `Remove ${it.name}`, onclick: async () => {
+          if (!confirm(`Remove “${it.name}” from My beats? (The file in your Downloads stays.)`)) return;
+          stopListen();
+          await store(`mybeat:${it.id}`, undefined);
+          await store('mybeats', (await list()).filter((x) => x.id !== it.id));
+          drawShelf();
+        } }, L('trash')));
+    }));
+  }
+  pickIn.addEventListener('change', async () => {
+    const files = [...pickIn.files];
+    pickIn.value = '';
+    const items = await list();
+    for (const f of files) {
+      const id = Math.random().toString(36).slice(2, 12);
+      // tidy the producer's file name: "19-FREE-Restless--Hard-Juice-WRLD..." → "19 FREE Restless Hard Juice WRLD..."
+      const name = f.name.replace(/.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/s+/g, ' ').trim().slice(0, 80);
+      if (!(await store(`mybeat:${id}`, f))) { toast('This browser has no room left to keep that beat.'); continue; }
+      items.push({ id, name, file: f.name, size: f.size, producer: app.settings.lastProducer || '', added: Date.now() });
+    }
+    await store('mybeats', items);
+    drawShelf();
+    if (files.length) toast(`${files.length} beat${files.length > 1 ? 's' : ''} added to My beats (kept on this computer only).`);
+  });
+  drawShelf();
+  const shelfBox = h('div', { class: 'fb-mybeats' },
+    h('div', { class: 'fb-row' }, h('b', {}, L('folder', 'My beats')), h('small', { class: 'muted' }, 'Private: kept in this browser on this computer, never uploaded.'),
+      h('button', { class: 'btn small primary', type: 'button', onclick: () => pickIn.click() }, L('plus', 'Add beats from my computer'))),
+    shelf, pickIn);
   const q = h('input', { type: 'search', class: 'fb-q', value: 'Juice WRLD type beat', 'aria-label': 'Search for a beat', placeholder: 'e.g. Juice WRLD type beat, sad guitar' });
   const free = h('input', { type: 'checkbox', checked: true });
   const query = () => `${q.value.trim() || 'type beat'}${free.checked ? ' free download' : ''}`;
@@ -54,6 +120,7 @@ export function findBeatPanel(app, { onImport }) {
   const step = (n, ...body) => h('li', {}, h('span', { class: 'fb-n' }, String(n)), h('div', {}, ...body));
   const el = h('div', { class: 'panel ms-findbeat', hidden: true, role: 'region', 'aria-label': 'Find a beat' },
     h('div', { class: 'fb-head' }, h('b', {}, L('search', 'Find a beat')), h('button', { class: 'btn small', type: 'button', 'aria-label': 'Close', onclick: () => { el.hidden = true; } }, L('x'))),
+    shelfBox,
     h('ol', { class: 'fb-steps' },
       step(1, h('b', {}, 'Search for a “type beat”'), h('small', {}, 'Type beats are made by producers FOR artists to rap / sing on — not the original songs.'),
         h('div', { class: 'fb-row' }, q,
@@ -68,5 +135,5 @@ export function findBeatPanel(app, { onImport }) {
       step(5, h('b', {}, 'Credit the producer'), h('small', {}, 'Put this in your song title / description when you post it.'),
         h('div', { class: 'fb-row' }, producer, h('button', { class: 'btn small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(credit()); toast(`Copied: ${credit()}`); } catch { toast(credit()); } } }, 'Copy credit')))),
   );
-  return { el, toggle: () => { el.hidden = !el.hidden; if (!el.hidden) { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); q.focus(); } } };
+  return { el, toggle: () => { el.hidden = !el.hidden; if (el.hidden) stopListen(); if (!el.hidden) { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); q.focus(); } } };
 }

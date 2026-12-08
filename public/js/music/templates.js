@@ -3,7 +3,7 @@
 // and an empty vocal track with the right voice sound and auto-tune.
 import { progressionNotes } from './chords.js';
 import { L, setL } from './icons.js';
-import { BEAT_COUNT, beatInfo, buildEmoBeat, renderPreview } from './emotrap.js';
+import { BEAT_COUNT, SLOW_FROM, beatInfo, buildEmoBeat, renderPreview } from './emotrap.js';
 import { audio, liveMaster } from './engine.js';
 
 // key: 0 = C … 11 = B. beat: a Beat maker style. chords: scale degrees, one per bar.
@@ -166,7 +166,7 @@ export function templatesPanel(app, { onDone } = {}) {
     try { localStorage.setItem('sa_emo_n', String(num)); } catch { /* fine */ }
     card.replaceChildren(
       h('b', {}, `#${num} · ${i.name}`),
-      h('span', { class: 'tp-tags' }, h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
+      h('span', { class: 'tp-tags' }, h('em', {}, i.slow ? 'Slow' : 'Fast'), h('em', {}, i.vibe.name), h('em', {}, `${i.bpm} BPM`), h('em', {}, `${NAMES_LONG[i.key]}m`), h('em', {}, `${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, '0')}`)),
       h('small', {}, i.plan.map(([s, b]) => `${s} ${b}`).join(' · ') + ' bars'));
   };
   // ---- Listen: hear the hook before building (while it plays, changing the number plays the new one)
@@ -234,10 +234,13 @@ export function templatesPanel(app, { onDone } = {}) {
   const emo = h('div', { class: 'emo' },
     h('div', { class: 'emo-head' }, h('b', {}, L('music', `Emo trap beat machine · ${BEAT_COUNT} beats`)), h('small', { class: 'muted' }, 'Original melodic emo-rap beats (sad guitar / piano, half-time trap drums, hi-hat rolls, 808s), about 3 minutes each, with Intro, Hooks, Verses and a Bridge. Made by this studio: yours to use and release.')),
     h('div', { class: 'emo-row' },
+      h('button', { type: 'button', class: 'btn small', title: `Fast emo trap beats (#1–${SLOW_FROM - 1})`, onclick: () => { if (num >= SLOW_FROM) { num = 1; showBeat(); if (player) listen(); } } }, `Fast (1–${SLOW_FROM - 1})`),
+      h('button', { type: 'button', class: 'btn small', title: `Slow emo ballads (#${SLOW_FROM}–${BEAT_COUNT})`, onclick: () => { if (num < SLOW_FROM) { num = SLOW_FROM; showBeat(); if (player) listen(); } } }, `Slow (${SLOW_FROM}–${BEAT_COUNT})`)),
+    h('div', { class: 'emo-row' },
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Previous beat', onclick: () => go(-1) }, L('left')),
       numIn,
       h('button', { type: 'button', class: 'btn small', 'aria-label': 'Next beat', onclick: () => go(1) }, L('right')),
-      h('button', { type: 'button', class: 'btn small', title: 'A random beat', onclick: () => { num = 1 + Math.floor(Math.random() * BEAT_COUNT); showBeat(); if (player) listen(); } }, L('dice', 'Random')),
+      h('button', { type: 'button', class: 'btn small', title: 'A random beat of the same kind (fast or slow)', onclick: () => { const slow = num >= SLOW_FROM; const lo = slow ? SLOW_FROM : 1; const hi = slow ? BEAT_COUNT : SLOW_FROM - 1; num = lo + Math.floor(Math.random() * (hi - lo + 1)); showBeat(); if (player) listen(); } }, L('dice', 'Random')),
       listenBtn,
       card,
       h('button', { type: 'button', class: 'btn small primary', onclick: buildBeat }, L('plus', 'Build this beat'))));

@@ -3,9 +3,15 @@
 // 3 minutes with a full arrangement. Nothing is stored: beat #N is generated from its number, so
 // the same number always gives the same beat, and every part lands in the song as editable notes.
 import { progressionNotes } from './chords.js';
-import { offline, makeOut, INSTRUMENTS, loadInstrument, playPad } from './engine.js';
+import { offline, makeOut, INSTRUMENTS, loadInstrument, playPad, PADS } from './engine.js';
 
-export const BEAT_COUNT = 1000;
+// the drum kit: real recorded samples (studio kick, 80s machine snare, techno hi-hat, real reverse
+// cymbal) layered with the studio's clap and 808 — instead of the thin made-in-the-browser drums
+const KIT = { kick: 81, snare: 87, clap: 2, hat: 91, open: 4, crash: 12, rev: 75, bass: 5 };
+const loadKit = () => Promise.allSettled([KIT.kick, KIT.snare, KIT.hat, KIT.rev].map((i) => PADS[i]?.load?.()));
+
+export const BEAT_COUNT = 1500;
+export const SLOW_FROM = 1001; // #1001–1500: slow emo ballads
 const FIRST_SET = 500; // beats #1–500 keep exactly the sound they always had; #501+ also use the extra lists below
 const MINOR = [0, 2, 3, 5, 7, 8, 10];
 
@@ -24,11 +30,11 @@ const pick = (r, list) => list[Math.floor(r() * list.length)];
 
 // the sound of each beat: main loop instrument, how it's played, a pad and the hook melody sound
 const VIBES = [
-  { id: 'guitar', name: 'Heartbreak guitar', main: 'sf_eclean', patterns: ['broken', 'updown', 'up'], rates: [2, 4], pad: 'sf_warmpad', lead: 'bell', bpm: [140, 168] },
+  { id: 'guitar', name: 'Heartbreak guitar', main: 'sf_eclean', patterns: ['broken', 'updown', 'up'], rates: [2, 4], pad: 'sf_warmpad', lead: 'sf_nylon', bpm: [140, 168] },
   { id: 'acoustic', name: 'Sad acoustic', main: 'sf_nylon', patterns: ['updown', 'broken', 'down'], rates: [2, 3], pad: 'sf_strings', lead: 'sf_vibes', bpm: [136, 160] },
   { id: 'rock', name: 'Emo rock', main: 'sf_overdrive', patterns: ['pulse'], rates: [2], pad: null, lead: 'sf_eclean', bpm: [150, 176], power: true },
-  { id: 'piano', name: 'Midnight piano', main: 'sf_grand', patterns: ['broken', 'updown', 'block'], rates: [2, 4], pad: 'sf_strings', lead: 'bell', bpm: [130, 160] },
-  { id: 'bells', name: 'Dark bells', main: 'pluck', patterns: ['up', 'updown', 'random'], rates: [4], pad: 'sf_warmpad', lead: 'sf_vibes', bpm: [140, 165] },
+  { id: 'piano', name: 'Midnight piano', main: 'sf_grand', patterns: ['broken', 'updown', 'block'], rates: [2, 4], pad: 'sf_strings', lead: 'sf_eclean', bpm: [130, 160] },
+  { id: 'bells', name: 'Dark guitar', main: 'sf_eclean', patterns: ['up', 'updown', 'random'], rates: [4], pad: 'sf_warmpad', lead: 'sf_vibes', bpm: [140, 165] },
   { id: 'dreamy', name: 'Dreamy guitar', main: 'sf_eclean', patterns: ['updown', 'down', 'random'], rates: [3, 4], pad: 'sf_choir', lead: 'sf_flute', bpm: [138, 160] },
   { id: 'keys', name: 'Lonely keys', main: 'sf_rhodes', patterns: ['broken', 'block'], rates: [2], pad: 'sf_warmpad', lead: 'sf_grand', bpm: [130, 150] },
 ];
@@ -42,15 +48,26 @@ const KICKS = ['x......x..x.....', 'x.....x...x.....', 'x......x...x..x.', 'x...
 
 // extra sounds for beats #501–1000 (more vibes, chord loops, rhythms and names)
 const MORE_VIBES = [
-  { id: 'harp', name: 'Fairytale harp', main: 'sf_harp', patterns: ['updown', 'up'], rates: [4], pad: 'sf_strings', lead: 'bell', bpm: [136, 158] },
+  { id: 'harp', name: 'Fairytale harp', main: 'sf_harp', patterns: ['updown', 'up'], rates: [4], pad: 'sf_strings', lead: 'sf_eclean', bpm: [136, 158] },
   { id: 'kalimba', name: 'Kalimba sorrow', main: 'sf_kalimba', patterns: ['broken', 'random'], rates: [2, 4], pad: 'sf_warmpad', lead: 'sf_flute', bpm: [140, 164] },
   { id: 'jazzgtr', name: 'Late-night jazz guitar', main: 'sf_ejazz', patterns: ['broken', 'down'], rates: [2, 3], pad: 'sf_warmpad', lead: 'sf_vibes', bpm: [132, 152] },
   { id: 'strings', name: 'Cinematic strings', main: 'sf_strings', patterns: ['block'], rates: [2], pad: 'sf_choir', lead: 'sf_grand', bpm: [134, 156] },
   { id: 'steel', name: 'Steel-string ballad', main: 'sf_steel', patterns: ['updown', 'broken'], rates: [2, 3], pad: 'sf_strings', lead: 'sf_eclean', bpm: [138, 160] },
   { id: 'grunge', name: 'Grunge heartbreak', main: 'sf_distortion', patterns: ['pulse'], rates: [2], pad: null, lead: 'sf_eclean', bpm: [150, 172], power: true },
-  { id: 'marimba', name: 'Night marimba', main: 'sf_marimba', patterns: ['up', 'random'], rates: [4], pad: 'sf_warmpad', lead: 'bell', bpm: [140, 166] },
+  { id: 'marimba', name: 'Night marimba', main: 'sf_marimba', patterns: ['up', 'random'], rates: [4], pad: 'sf_warmpad', lead: 'sf_eclean', bpm: [140, 166] },
   { id: 'vibes', name: 'Glass vibes', main: 'sf_vibes', patterns: ['updown', 'broken'], rates: [2, 4], pad: 'sf_choir', lead: 'sf_flute', bpm: [136, 158] },
 ];
+// slow emo ballads (#1001–1500): calmer tempo, long 808s, more space and reverb
+const SLOW_VIBES = [
+  { id: 'slowgtr', name: 'Slow heartbreak guitar', main: 'sf_eclean', patterns: ['broken', 'updown'], rates: [2], pad: 'sf_warmpad', lead: 'sf_grand', bpm: [116, 132] },
+  { id: 'pianoballad', name: 'Piano ballad', main: 'sf_grand', patterns: ['broken', 'updown', 'block'], rates: [2], pad: 'sf_strings', lead: 'sf_vibes', bpm: [110, 128] },
+  { id: 'tears', name: 'Acoustic tears', main: 'sf_nylon', patterns: ['updown', 'broken'], rates: [2, 3], pad: 'sf_strings', lead: 'sf_flute', bpm: [112, 130] },
+  { id: 'slowkeys', name: 'Late-night keys', main: 'sf_rhodes', patterns: ['block', 'broken'], rates: [2], pad: 'sf_warmpad', lead: 'sf_vibes', bpm: [108, 124] },
+  { id: 'strballad', name: 'String ballad', main: 'sf_strings', patterns: ['block'], rates: [2], pad: 'sf_choir', lead: 'sf_grand', bpm: [108, 122] },
+  { id: 'dreamslow', name: 'Floating guitar', main: 'sf_eclean', patterns: ['updown', 'down'], rates: [3, 4], pad: 'sf_choir', lead: 'sf_flute', bpm: [114, 130] },
+  { id: 'harpslow', name: 'Lullaby harp', main: 'sf_harp', patterns: ['updown'], rates: [2, 3], pad: 'sf_strings', lead: 'sf_kalimba', bpm: [110, 126] },
+];
+const SLOW_KICKS = ['x.........x.....', 'x.......x.......', 'x..........x....', 'x.....x.........', 'x.........x..x..'];
 const MORE_PROGS = [[0, 6, 3, 5], [5, 4, 0, 0], [0, 3, 6, 5], [3, 0, 5, 6], [0, 5, 6, 4], [2, 5, 0, 6]];
 const MORE_KICKS = ['x.......x..x....', 'x.....x....x..x.', 'x..x....x.x.....', 'x......x.x......'];
 const MORE_A = ['Lost', 'Crimson', 'Silver', 'Numb', 'Hazy', 'Wasted', 'Quiet', 'Sleepless', 'Blurry', 'Tainted', 'Rusted', 'Haunted'];
@@ -60,9 +77,10 @@ const MORE_B = ['Oceans', 'Highways', 'Flowers', 'Echoes', 'Summers', 'Winters',
 export function beatInfo(n) {
   const r = rng(n * 7919 + 17);
   const more = n > FIRST_SET;
-  const vibes = more ? [...VIBES, ...MORE_VIBES] : VIBES;
+  const slow = n >= SLOW_FROM;
+  const vibes = slow ? SLOW_VIBES : more ? [...VIBES, ...MORE_VIBES] : VIBES;
   const PROGS_ = more ? [...PROGS, ...MORE_PROGS] : PROGS;
-  const KICKS_ = more ? [...KICKS, ...MORE_KICKS] : KICKS;
+  const KICKS_ = slow ? SLOW_KICKS : more ? [...KICKS, ...MORE_KICKS] : KICKS;
   const vibe = vibes[Math.floor(r() * vibes.length)];
   const key = Math.floor(r() * 12);
   const bpm = vibe.bpm[0] + 2 * Math.floor(r() * ((vibe.bpm[1] - vibe.bpm[0]) / 2 + 1));
@@ -79,7 +97,7 @@ export function beatInfo(n) {
   const verse = Math.max(8, Math.min(32, Math.round((total - 64) / 8) * 4));
   const plan = [['Intro', 4], ['Hook', 16], ['Verse', verse], ['Hook', 16], ['Verse', verse], ['Bridge', 8], ['Hook', 16], ['Outro', 4]];
   const bars = plan.reduce((s, [, b]) => s + b, 0);
-  return { n, name, vibe, key, bpm, prog, pattern, rate, kick, kickB, roll, plan, bars, seconds: Math.round(bars * bar), seed: n * 104729 + 3 };
+  return { n, name, vibe, key, bpm, prog, pattern, rate, kick, kickB, roll: slow ? roll * 0.5 : roll, slow, plan, bars, seconds: Math.round(bars * bar), seed: n * 104729 + 3 };
 }
 
 const scaleNote = (key, deg, oct) => 12 * oct + key + MINOR[((deg % 7) + 7) % 7] + 12 * Math.floor(deg / 7);
@@ -98,27 +116,29 @@ function drumNotes(info, kind, bars, r, beat) {
     const drop = last && kind !== 'Bridge' && r() < 0.6;
     for (let s = 0; s < 16; s += 1) {
       if (drop && s >= 8) break;
-      if (kind !== 'Bridge' && kick[s] === 'x') hit(0, t0 + s * six, s === 0 ? 1 : 0.85);
-      if (s === 8 && kind !== 'Bridge') { hit(2, t0 + s * six, 0.95); if (full) hit(1, t0 + s * six, 0.5); }
+      if (kind !== 'Bridge' && kick[s] === 'x') hit(KIT.kick, t0 + s * six, s === 0 ? 0.95 : 0.8);
+      // the trap snare: a real snare layered with a clap, on beat 3 (half-time)
+      if (s === 8 && kind !== 'Bridge') { hit(KIT.clap, t0 + s * six, 0.8); hit(KIT.snare, t0 + s * six, full ? 0.85 : 0.72); }
     }
-    if (b === 0 && full) hit(12, t0, 0.7);
+    if (b === 0 && full) hit(KIT.crash, t0, 0.5);
     // hi-hats: 8ths, with 16th / triplet rolls at the end of every 2nd bar (more in hooks)
     const busy = (full ? 0.55 : 0.3) + info.roll * 0.35;
     for (let s = 0; s < 16; s += 2) {
       if (kind === 'Bridge' && s % 4) continue;
+      if (info.slow && kind === 'Verse' && s % 4) continue; // slow beats: calmer hats in the verses
       const rollHere = s >= 12 && b % 2 === 1 && r() < busy;
       if (rollHere) {
         const n = r() < 0.5 ? 3 : 4; // triplet or 32nd roll
-        for (let k = 0; k < n; k += 1) hit(3, t0 + s * six + (k * 2 * six) / n, 0.5 + 0.12 * k);
-      } else hit(3, t0 + s * six, s % 4 === 0 ? 0.75 : 0.55);
+        for (let k = 0; k < n; k += 1) hit(KIT.hat, t0 + s * six + (k * 2 * six) / n, 0.42 + 0.12 * k);
+      } else hit(KIT.hat, t0 + s * six, s % 4 === 0 ? 0.68 : 0.48);
     }
-    if (full && b % 2 === 1 && r() < 0.7) hit(4, t0 + 14 * six, 0.45);
+    if (full && b % 2 === 1 && r() < 0.7) hit(KIT.open, t0 + 14 * six, 0.4);
   }
   return out;
 }
 
 // 808s: on the kicks, tuned to the root of each chord, each one ringing until the next
-function bassNotes(info, kind, bars, r, beat, barOffset) {
+function bassNotes(info, kind, bars, r, beat, barOffset, r2 = Math.random) {
   if (kind === 'Bridge' || kind === 'Intro' || kind === 'Outro') return [];
   const six = beat / 4;
   const hits = [];
@@ -136,8 +156,11 @@ function bassNotes(info, kind, bars, r, beat, barOffset) {
   }
   return hits.map((x, i) => {
     const next = hits[i + 1]?.t ?? x.t + beat * 2;
-    const len = Math.min(2.2, Math.max(0.2, next - x.t));
-    return { m: 5, t: x.t, d: len, v: 0.95, o: { note: x.note, len } };
+    const len = Math.min(info.slow ? 3 : 2.2, Math.max(0.2, next - x.t));
+    const prev = hits[i - 1];
+    // the signature glide: slide up / down from the last 808 when the note changes
+    const from = prev && prev.note !== x.note && x.t - prev.t < beat * 2.5 && r2() < 0.45 ? prev.note : undefined;
+    return { m: KIT.bass, t: x.t, d: len, v: 0.95, o: { note: x.note, len, ...(from != null ? { from } : {}) } };
   });
 }
 
@@ -185,9 +208,10 @@ export async function renderPreview(n) {
   parts.push({ inst: info.vibe.main, notes: main, vol: 0.62 });
   if (info.vibe.pad) parts.push({ inst: info.vibe.pad, notes: progressionNotes(info.prog, { ...opts, pattern: 'block', bars }).notes.map((x) => ({ ...x, m: x.m + 12, v: 0.5 })), vol: 0.3 });
   parts.push({ inst: 'pads', notes: drumNotes(info, 'Hook', bars, r, beat), vol: 0.85 });
-  parts.push({ inst: 'pads', notes: bassNotes(info, 'Hook', bars + 1, r, beat, 0).filter((x) => x.t < bars * 4 * beat), vol: 0.8 });
+  parts.push({ inst: 'pads', notes: bassNotes(info, 'Hook', bars + 1, r, beat, 0, rng(info.seed + 77)).filter((x) => x.t < bars * 4 * beat), vol: 0.9 });
   parts.push({ inst: info.vibe.lead, notes: hookMelody(info, bars, r, beat), vol: 0.36 });
   const job = (async () => {
+    await loadKit();
     for (const p of parts) { const sid = INSTRUMENTS[p.inst]?.sampled; if (sid) await loadInstrument(sid).catch(() => {}); }
     const len = bars * 4 * beat;
     const ctx = offline(len * 2 + 1.5);
@@ -216,8 +240,11 @@ export async function renderPreview(n) {
 export async function buildEmoBeat(n, { song, set, say }) {
   const info = beatInfo(n);
   const r = rng(info.seed);
+  const r2 = rng(info.seed + 77); // new choices (808 glides) — kept apart so each beat's melody never changes
   const beat = 60 / info.bpm;
   const bar = beat * 4;
+  say('Loading the drum kit…');
+  await loadKit();
   song.newSong(`${info.name} (beat #${n})`);
   set({ bpm: info.bpm, key: info.key, scale: 'minor' });
   const sections = [];
@@ -238,7 +265,8 @@ export async function buildEmoBeat(n, { song, set, say }) {
   } else main = progressionNotes(info.prog, { ...opts, bars: info.bars }).notes;
   const intro = sections[0].end; const outroAt = sections[sections.length - 1].start;
   const mc = await song.addNotes({ notes: main.map((x) => ({ ...x, v: (x.v ?? 0.7) * (x.t < intro || x.t >= outroAt ? 0.75 : 1) })), inst: info.vibe.main, at: 0, name: info.vibe.name, kind: 'keys', bars: info.bars, human: 0.25 });
-  song.patchTrackOf(mc.id, { name: info.vibe.name, vol: 0.62, rev: 0.25 });
+  // mix like a finished beat: the loop wide and roomy, its low end cut so the 808 owns the bottom
+  song.patchTrackOf(mc.id, { name: info.vibe.name, vol: 0.6, rev: info.slow ? 0.34 : 0.26, dbl: 0.35, eqLow: -6, eqHigh: 2 });
 
   // pad under the hooks and the bridge
   if (info.vibe.pad) {
@@ -248,23 +276,26 @@ export async function buildEmoBeat(n, { song, set, say }) {
       const p = progressionNotes(info.prog, { ...opts, pattern: 'block', bars: s.bars }).notes.map((x) => ({ ...x, m: x.m + 12, v: 0.5 }));
       const c = await song.addNotes({ notes: p, inst: info.vibe.pad, at: s.start, name: 'Pad', kind: 'keys', bars: s.bars, track: padTrack });
       padTrack = song.trackIdOf(c.id);
-      song.patchTrackOf(c.id, { name: 'Pad', vol: 0.3, pump: 0.3 });
+      song.patchTrackOf(c.id, { name: 'Pad', vol: 0.28, pump: 0.35, eqLow: -8, rev: 0.3 });
     }
   }
 
   // drums and 808 per section (each section is its own clip: easy to edit, mute or move)
   let drumTrack = null; let bassTrack = null;
-  for (const s of sections) {
+  for (const [si, s] of sections.entries()) {
     if (s.name === 'Intro' || s.name === 'Outro') continue;
     say(`Drums: ${s.name}…`);
-    const d = await song.addNotes({ notes: drumNotes(info, s.name, s.bars, r, beat), inst: 'pads', at: s.start, name: `Drums · ${s.name}`, kind: 'beat', bars: s.bars, track: drumTrack });
+    const dn = drumNotes(info, s.name, s.bars, r, beat);
+    // a reverse cymbal swelling into the next hook
+    if (sections[si + 1]?.name === 'Hook') dn.push({ m: KIT.rev, t: Math.max(0, s.bars * bar - 2.15), d: 2.2, v: 0.75 });
+    const d = await song.addNotes({ notes: dn, inst: 'pads', at: s.start, name: `Drums · ${s.name}`, kind: 'beat', bars: s.bars, track: drumTrack });
     drumTrack = song.trackIdOf(d.id);
-    song.patchTrackOf(d.id, { name: 'Drums', vol: 0.85 });
-    const b = bassNotes(info, s.name, s.bars, r, beat, s.from);
+    song.patchTrackOf(d.id, { name: 'Drums', vol: 0.9, eqHigh: 2 });
+    const b = bassNotes(info, s.name, s.bars, r, beat, s.from, r2);
     if (b.length) {
       const c = await song.addNotes({ notes: b, inst: 'pads', at: s.start, name: `808 · ${s.name}`, kind: 'beat', bars: s.bars, track: bassTrack });
       bassTrack = song.trackIdOf(c.id);
-      song.patchTrackOf(c.id, { name: '808', vol: 0.8 });
+      song.patchTrackOf(c.id, { name: '808', vol: 1 });
     }
   }
 
@@ -275,7 +306,7 @@ export async function buildEmoBeat(n, { song, set, say }) {
   for (const s of sections.filter((x) => x.name === 'Hook')) {
     const c = await song.addNotes({ notes: mel, inst: info.vibe.lead, at: s.start, name: 'Hook melody', kind: 'keys', bars: 16, track: leadTrack });
     leadTrack = song.trackIdOf(c.id);
-    song.patchTrackOf(c.id, { name: 'Hook melody', vol: 0.36, pan: 0.18, rev: 0.3 });
+    song.patchTrackOf(c.id, { name: 'Hook melody', vol: 0.34, pan: 0.15, rev: 0.36, dbl: 0.25, eqLow: -4 });
   }
 
   song.addVoiceTrack({ name: 'Vocals', fx: 'clear', tune: 'strong' });

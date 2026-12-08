@@ -1289,7 +1289,7 @@ export function songView(app) {
     tbtn(L('piano', 'Add keys / melody'), 'Open the Keys', () => app.go('keys')),
     tbtn(L('target', 'Practice (karaoke)'), 'Sing along with your song and get a pitch score for every line', () => practice.toggle()),
     fileIn);
-  const findBeat = findBeatPanel(app, { onImport: () => fileIn.click() });
+  const findBeat = findBeatPanel(app, { onImport: () => fileIn.click(), importFile: (f) => importFile(f) });
   addBar.append(tbtn(L('search', 'Find a beat (YouTube)'), 'Search YouTube / BeatStars for type beats with a free download, preview them here, then import the file', () => findBeat.toggle()));
   const suggest = h('div', { class: 'ms-suggest', hidden: true });
   const tl = h('div', { class: 'ms-tl', tabindex: '-1' });

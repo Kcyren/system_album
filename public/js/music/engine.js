@@ -182,24 +182,43 @@ function snare(ctx, out, t, o = {}) {
 }
 function clap(ctx, out, t, o = {}) {
   const v = o.vel ?? 1;
+  // several hands a few ms apart (the "flam" of a real clap), then the room
   const g = ctx.createGain();
   g.gain.setValueAtTime(0, t);
-  for (const d of [0, 0.011, 0.022]) {
-    g.gain.setValueAtTime(0.7 * v, t + d);
-    g.gain.exponentialRampToValueAtTime(0.08, t + d + 0.01);
+  for (const d of [0, 0.009, 0.019, 0.027]) {
+    g.gain.setValueAtTime(0.75 * v, t + d);
+    g.gain.exponentialRampToValueAtTime(0.1, t + d + 0.008);
   }
-  g.gain.setValueAtTime(0.6 * v, t + 0.033);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-  chain(noise(ctx, t, 0.25), filt(ctx, 'bandpass', 1400, 0.9), g, out);
+  g.gain.setValueAtTime(0.65 * v, t + 0.034);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+  const hp = filt(ctx, 'highpass', 700);
+  chain(noise(ctx, t, 0.34), hp, filt(ctx, 'peaking', 1200, 0.8), g, out);
+  hp.connect(filt(ctx, 'highshelf', 6000)); // keeps the crisp top
+  // a little body, so it isn't only hiss
+  chain(noise(ctx, t, 0.08), filt(ctx, 'bandpass', 900, 1.4), env(ctx, t, 0.35 * v, 0.07), out);
 }
 function hat(ctx, out, t, o = {}, decay) {
   chain(noise(ctx, t, decay + 0.05), filt(ctx, 'highpass', 7500), env(ctx, t, 0.3 * (o.vel ?? 1), decay), out);
 }
+// a big modern 808: a deep sine held for the note, warm saturation so it's heard on phones and
+// laptops too, a short punch at the start, and an optional glide from the previous note (o.from)
 function bass808(ctx, out, t, o = {}) {
   const f = mtof(o.note ?? 33);
-  const s = osc(ctx, 'sine', f * 1.6, t, 1.3);
-  s.frequency.exponentialRampToValueAtTime(f, t + 0.05);
-  chain(s, shaper(ctx, 1.6), env(ctx, t, 0.85 * (o.vel ?? 1), o.len ?? 1.1, 0.004), out);
+  const len = o.len ?? 1.3;
+  const v = 0.9 * (o.vel ?? 1);
+  const s = osc(ctx, 'sine', f, t, len + 0.15);
+  if (o.from != null) { s.frequency.setValueAtTime(mtof(o.from), t); s.frequency.exponentialRampToValueAtTime(f, t + 0.11); }
+  else { s.frequency.setValueAtTime(f * 1.5, t); s.frequency.exponentialRampToValueAtTime(f, t + 0.045); }
+  const g = ctx.createGain(); // holds, then fades at the end of the note (no click)
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(v, t + 0.005);
+  g.gain.setTargetAtTime(v * 0.72, t + 0.06, 0.25);
+  g.gain.setTargetAtTime(0.0001, t + Math.max(0.1, len - 0.08), 0.04);
+  chain(s, shaper(ctx, 2.2), filt(ctx, 'lowpass', 1100), g, out);
+  // punch
+  const p = osc(ctx, 'sine', 180, t, 0.06);
+  p.frequency.exponentialRampToValueAtTime(60, t + 0.05);
+  chain(p, env(ctx, t, 0.45 * (o.vel ?? 1), 0.05), out);
 }
 function rim(ctx, out, t, o = {}) {
   chain(osc(ctx, 'triangle', 1750, t, 0.05), env(ctx, t, 0.3 * (o.vel ?? 1), 0.03), out);

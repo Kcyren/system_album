@@ -676,9 +676,9 @@ export function songView(app) {
     getBuffer: (id) => bufs.get(id),
     exportData: () => { const copy = JSON.parse(JSON.stringify(project)); delete copy.cloudAudio; delete copy.cloudId; return copy; },
     persistLocal,
-    openProject(p, map) {
+    openProject(p, map, kept) {
       stopPlayback(false);
-      for (const [id, b] of map) { bufs.set(id, b); saveBuf(id); }
+      for (const [id, b] of map) { bufs.set(id, b); if (!kept?.has(id)) saveBuf(id); }
       for (const t of p.tracks || []) t.clips = (t.clips || []).filter((c) => bufs.has(c.bufId) || c.notes);
       project = { tracks: [], ...p };
       sel = { track: null, clip: null };

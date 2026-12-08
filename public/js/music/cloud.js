@@ -2,7 +2,7 @@
 // - Every change autosaves a few seconds later (audio is uploaded once).
 // - "My songs" lists every saved song; "Versions" restores an earlier save.
 // The song is also kept in this browser, so it still works offline.
-import { audio, encodeWav, offline } from './engine.js';
+import { audio, bufferFromStore, encodeWav, load, offline } from './engine.js';
 import { L, ic, setL } from './icons.js';
 
 const newCloudId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => (b % 36).toString(36)).join('');
@@ -90,7 +90,7 @@ export function cloudBar(app, { api, upload, features }) {
     if (!enabled) return;
     clearTimeout(timer);
     show('busy', 'Unsaved changes…');
-    timer = setTimeout(() => saveNow(), ms);
+    timer = setTimeout(() => { timer = 0; saveNow(); }, ms);
   }
   app.changed = () => schedule();
 
@@ -99,21 +99,40 @@ export function cloudBar(app, { api, upload, features }) {
   titleIn.value = meta().title || '';
 
   // ---- open a saved song (or one of its versions)
+  // Fast path first: audio already open, or kept in this browser from before, needs no download.
+  // Only what is missing is downloaded, several files at the same time.
   async function loadInto(data, audioUrls, { title, cloudId }) {
     app.song.stop();
     const map = new Map();
+    const kept = new Set(); // already stored in this browser: no need to store again
     const ids = Object.keys(audioUrls || {});
-    for (let i = 0; i < ids.length; i += 1) {
-      show('busy', `Loading audio ${i + 1} of ${ids.length}…`);
-      const res = await fetch(audioUrls[ids[i]]);
-      if (!res.ok) throw new Error('An audio file is missing.');
-      map.set(ids[i], await audio().decodeAudioData(await res.arrayBuffer()));
-    }
+    let done = 0;
+    const tick = () => show('busy', `Loading audio ${done} of ${ids.length}…`);
+    tick();
+    const getOne = async (id) => {
+      let buf = app.song.getBuffer(id);
+      if (buf) kept.add(id);
+      else {
+        buf = bufferFromStore(await load(`buf:${id}`));
+        if (buf) kept.add(id);
+      }
+      if (!buf) {
+        const res = await fetch(audioUrls[id]);
+        if (!res.ok) throw new Error('An audio file is missing.');
+        buf = await audio().decodeAudioData(await res.arrayBuffer());
+      }
+      map.set(id, buf);
+      done += 1;
+      tick();
+    };
+    const queue = [...ids];
+    const worker = async () => { while (queue.length) await getOne(queue.shift()); };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
     const song = data.song || { tracks: [] };
     song.cloudId = cloudId;
     song.cloudAudio = { ...(data.audio || {}) };
     song.title = title;
-    app.song.openProject(song, map);
+    app.song.openProject(song, map, kept);
     if (data.settings) app.set(data.settings);
     if (data.beat) app.view('beats').api.setPattern(data.beat);
     titleIn.value = title || '';
@@ -122,6 +141,9 @@ export function cloudBar(app, { api, upload, features }) {
   async function openSong(id) {
     show('busy', 'Opening…');
     try {
+      // finish saving the song that is open now before it is replaced
+      if (timer) { clearTimeout(timer); timer = 0; await saveNow(); } else if (saving) await saving;
+      show('busy', 'Opening…');
       const p = await api(`/api/studio/music/projects/${id}`);
       await loadInto(p.data, p.audioUrls, { title: p.title, cloudId: p.id });
       toast(`Opened “${p.title}”`);
@@ -141,7 +163,8 @@ export function cloudBar(app, { api, upload, features }) {
   }
   async function mySongs() {
     if (!enabled) return toast('Online saving needs the database update 008 first (see supabase/migrations).');
-    await saveNow();
+    // show the list straight away; the open song keeps saving in the background
+    if (timer) { clearTimeout(timer); timer = 0; saveNow(); }
     const list = h('ul', { class: 'ms-songlist' }, h('li', { class: 'muted' }, 'Loading…'));
     const close = modal('My songs', h('div', {}, list, h('p', { class: 'hint' }, 'Songs save online automatically, so they open on your phone, tablet or computer.')));
     try {
@@ -204,5 +227,5 @@ export function cloudBar(app, { api, upload, features }) {
       h('button', { class: 'btn small', type: 'button', onclick: mySongs }, L('folder', 'My songs')),
       h('button', { class: 'btn small', type: 'button', onclick: versions, title: 'Go back to an earlier version' }, L('reset', 'Versions')),
       h('button', { class: 'btn small', type: 'button', onclick: newSong }, L('plus', 'New song'))));
-  return { el, saveNow, openSong, leave: () => { if (timer) { clearTimeout(timer); saveNow(); } } };
+  return { el, saveNow, openSong, leave: () => { if (timer) { clearTimeout(timer); timer = 0; saveNow(); } } };
 }
